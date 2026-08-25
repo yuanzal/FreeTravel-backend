@@ -1,0 +1,63 @@
+package com.freetravel.api;
+
+import com.freetravel.common.api.Result;
+import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.service.AgentPlanService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+@Tag(name = "agent")
+@RestController
+@RequestMapping("/api/v1/agent")
+@RequiredArgsConstructor
+public class AgentController {
+
+    private final AgentPlanService agentPlanService;
+
+    @Operation(summary = "创建规划任务")
+    @PostMapping("/plan")
+    public Result<AgentDtos.AgentTaskDTO> plan(
+            Authentication authentication,
+            @Valid @RequestBody AgentDtos.PlanRequest request) {
+        return Result.ok(agentPlanService.createPlan(currentUserId(authentication), request));
+    }
+
+    @Operation(summary = "查询任务状态/结果")
+    @GetMapping("/plan/{taskId}")
+    public Result<AgentDtos.AgentTaskDTO> getPlan(@PathVariable String taskId) {
+        return Result.ok(agentPlanService.getTask(taskId));
+    }
+
+    @Operation(summary = "SSE 进度流")
+    @GetMapping(value = "/plan/{taskId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@PathVariable String taskId) {
+        return agentPlanService.stream(taskId);
+    }
+
+    @Operation(summary = "HITL 重规划")
+    @PostMapping("/replan")
+    public Result<AgentDtos.AgentTaskDTO> replan(
+            Authentication authentication,
+            @Valid @RequestBody AgentDtos.ReplanRequest request) {
+        return Result.ok(agentPlanService.replan(currentUserId(authentication), request));
+    }
+
+    @Operation(summary = "Trace 查询")
+    @GetMapping("/trace/{taskId}")
+    public Result<AgentDtos.TraceView> trace(@PathVariable String taskId) {
+        return Result.ok(agentPlanService.getTrace(taskId));
+    }
+
+    private Long currentUserId(Authentication authentication) {
+        if (authentication == null || !(authentication.getPrincipal() instanceof Long id)) {
+            return null;
+        }
+        return id;
+    }
+}

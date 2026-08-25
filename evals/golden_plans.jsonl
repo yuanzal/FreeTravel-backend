@@ -1,0 +1,2 @@
+{"id":"gp_001","destinations":["FRA"],"days":3,"budget":"MID","passportCountry":"CHN","userPrompt":"艺术与轻松节奏","expectSchemaPass":true}
+{"id":"gp_002","destinations":["CHE"],"days":4,"budget":"HIGH","passportCountry":"CHN","userPrompt":"自然徒步，每天最多3景点","expectSchemaPass":true}

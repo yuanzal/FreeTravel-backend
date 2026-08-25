@@ -1,0 +1,220 @@
+package com.freetravel.modules.agent.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.freetravel.common.error.BusinessException;
+import com.freetravel.common.error.ErrorCode;
+import com.freetravel.modules.agent.domain.AgentTaskEntity;
+import com.freetravel.modules.agent.domain.AgentTaskStatus;
+import com.freetravel.modules.agent.domain.AgentTraceEventEntity;
+import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.pipeline.AgentPipeline;
+import com.freetravel.modules.agent.repository.AgentTaskRepository;
+import com.freetravel.modules.agent.repository.AgentTraceEventRepository;
+import com.freetravel.modules.itinerary.dto.RouteDTO;
+import com.freetravel.modules.itinerary.port.ItineraryPort;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+
+@Slf4j
+@Service
+public class AgentPlanService {
+
+    private final AgentTaskRepository taskRepository;
+    private final AgentTraceEventRepository traceRepository;
+    private final AgentPipeline agentPipeline;
+    private final ItineraryPort itineraryPort;
+    private final ObjectMapper objectMapper;
+    private final Executor agentExecutor;
+
+    private final Map<String, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
+
+    public AgentPlanService(
+            AgentTaskRepository taskRepository,
+            AgentTraceEventRepository traceRepository,
+            AgentPipeline agentPipeline,
+            ItineraryPort itineraryPort,
+            ObjectMapper objectMapper,
+            @Qualifier("agentExecutor") Executor agentExecutor) {
+        this.taskRepository = taskRepository;
+        this.traceRepository = traceRepository;
+        this.agentPipeline = agentPipeline;
+        this.itineraryPort = itineraryPort;
+        this.objectMapper = objectMapper;
+        this.agentExecutor = agentExecutor;
+    }
+
+    @Transactional
+    public AgentDtos.AgentTaskDTO createPlan(Long userId, AgentDtos.PlanRequest request) {
+        AgentTaskEntity task = new AgentTaskEntity();
+        task.setId("tsk_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        task.setStatus(AgentTaskStatus.QUEUED);
+        task.setConversationId(request.getConversationId() != null
+                ? request.getConversationId()
+                : "c_" + UUID.randomUUID().toString().substring(0, 8));
+        task.setUserId(userId);
+        try {
+            task.setRequestJson(objectMapper.writeValueAsString(request));
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "请求体无效");
+        }
+        taskRepository.save(task);
+        String taskId = task.getId();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    agentExecutor.execute(() -> runPipeline(taskId));
+                }
+            });
+        } else {
+            agentExecutor.execute(() -> runPipeline(taskId));
+        }
+        return toDto(task);
+    }
+
+    @Transactional
+    public AgentDtos.AgentTaskDTO replan(Long userId, AgentDtos.ReplanRequest request) {
+        AgentDtos.PlanRequest planRequest = new AgentDtos.PlanRequest();
+        planRequest.setDestinations(List.of("FRA"));
+        planRequest.setDays(3);
+        planRequest.setUserPrompt(request.getUserPrompt());
+        planRequest.setPassportCountry("CHN");
+        // 骨架：完整 replan 在 M4 从 sourceRoute 推导；此处开新任务
+        return createPlan(userId, planRequest);
+    }
+
+    @Transactional(readOnly = true)
+    public AgentDtos.AgentTaskDTO getTask(String taskId) {
+        return toDto(requireTask(taskId));
+    }
+
+    @Transactional(readOnly = true)
+    public AgentDtos.TraceView getTrace(String taskId) {
+        requireTask(taskId);
+        AgentDtos.TraceView view = new AgentDtos.TraceView();
+        view.setTaskId(taskId);
+        List<Map<String, Object>> events = new ArrayList<>();
+        for (AgentTraceEventEntity e : traceRepository.findByTaskIdOrderByCreatedAtAsc(taskId)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("step", e.getStep());
+            m.put("eventType", e.getEventType());
+            m.put("payload", e.getPayloadJson());
+            m.put("at", e.getCreatedAt().toString());
+            events.add(m);
+        }
+        view.setEvents(events);
+        return view;
+    }
+
+    public SseEmitter stream(String taskId) {
+        requireTask(taskId);
+        SseEmitter emitter = new SseEmitter(0L);
+        emitters.computeIfAbsent(taskId, k -> Collections.synchronizedList(new ArrayList<>())).add(emitter);
+        emitter.onCompletion(() -> removeEmitter(taskId, emitter));
+        emitter.onTimeout(() -> removeEmitter(taskId, emitter));
+        try {
+            emitter.send(SseEmitter.event().name("step").data(Map.of("status", "subscribed", "taskId", taskId)));
+        } catch (IOException e) {
+            emitter.completeWithError(e);
+        }
+        return emitter;
+    }
+
+    public void runPipeline(String taskId) {
+        AgentTaskEntity task = taskRepository.findById(taskId).orElse(null);
+        if (task == null) {
+            return;
+        }
+        try {
+            task.setStatus(AgentTaskStatus.RUNNING);
+            taskRepository.save(task);
+            appendTrace(taskId, "pipeline", "step", "{\"phase\":\"START\"}");
+            emit(taskId, "step", Map.of("phase", "START"));
+
+            AgentDtos.PlanRequest request = objectMapper.readValue(task.getRequestJson(), AgentDtos.PlanRequest.class);
+            RouteDTO route = agentPipeline.run(taskId, request);
+            route = itineraryPort.saveDraft(taskId, route);
+
+            task.setRouteId(route.getRouteId());
+            task.setEnrichmentStatus(route.getEnrichmentStatus());
+            task.setStatus("DEGRADED".equals(route.getEnrichmentStatus())
+                    ? AgentTaskStatus.DEGRADED
+                    : AgentTaskStatus.SUCCESS);
+            taskRepository.save(task);
+            appendTrace(taskId, "pipeline", "done", "{\"routeId\":\"" + route.getRouteId() + "\"}");
+            emit(taskId, "partial", route);
+            emit(taskId, "done", toDto(task));
+            completeEmitters(taskId);
+        } catch (Exception ex) {
+            log.error("Agent pipeline failed taskId={}", taskId, ex);
+            task.setStatus(AgentTaskStatus.FAILED);
+            task.setErrorCode("AGENT_FAILED");
+            task.setErrorMessage(ex.getMessage());
+            taskRepository.save(task);
+            emit(taskId, "done", toDto(task));
+            completeEmitters(taskId);
+        }
+    }
+
+    private AgentTaskEntity requireTask(String taskId) {
+        return taskRepository.findById(taskId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "任务不存在"));
+    }
+
+    private void appendTrace(String taskId, String step, String type, String payload) {
+        AgentTraceEventEntity e = new AgentTraceEventEntity();
+        e.setTaskId(taskId);
+        e.setStep(step);
+        e.setEventType(type);
+        e.setPayloadJson(payload);
+        traceRepository.save(e);
+    }
+
+    private void emit(String taskId, String event, Object data) {
+        List<SseEmitter> list = emitters.getOrDefault(taskId, List.of());
+        for (SseEmitter emitter : List.copyOf(list)) {
+            try {
+                emitter.send(SseEmitter.event().name(event).data(data));
+            } catch (IOException e) {
+                removeEmitter(taskId, emitter);
+            }
+        }
+    }
+
+    private void completeEmitters(String taskId) {
+        List<SseEmitter> list = emitters.remove(taskId);
+        if (list != null) {
+            list.forEach(SseEmitter::complete);
+        }
+    }
+
+    private void removeEmitter(String taskId, SseEmitter emitter) {
+        List<SseEmitter> list = emitters.get(taskId);
+        if (list != null) {
+            list.remove(emitter);
+        }
+    }
+
+    private AgentDtos.AgentTaskDTO toDto(AgentTaskEntity e) {
+        AgentDtos.AgentTaskDTO dto = new AgentDtos.AgentTaskDTO();
+        dto.setTaskId(e.getId());
+        dto.setStatus(e.getStatus());
+        dto.setConversationId(e.getConversationId());
+        dto.setRouteId(e.getRouteId());
+        dto.setEnrichmentStatus(e.getEnrichmentStatus());
+        dto.setErrorCode(e.getErrorCode());
+        dto.setErrorMessage(e.getErrorMessage());
+        return dto;
+    }
+}
