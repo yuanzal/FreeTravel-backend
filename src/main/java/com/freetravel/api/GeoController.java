@@ -1,6 +1,8 @@
 package com.freetravel.api;
 
 import com.freetravel.common.api.Result;
+import com.freetravel.common.error.BusinessException;
+import com.freetravel.common.error.ErrorCode;
 import com.freetravel.modules.geo.dto.DestinationDTO;
 import com.freetravel.modules.geo.port.GeoQueryPort;
 import io.swagger.v3.oas.annotations.Operation;
@@ -22,6 +24,13 @@ public class GeoController {
     @GetMapping("/destinations/hot")
     public Result<List<DestinationDTO>> hot() {
         return Result.ok(geoQueryPort.hot());
+    }
+
+    @Operation(summary = "目的地详情")
+    @GetMapping("/destinations/{id}")
+    public Result<DestinationDTO> detail(@PathVariable String id) {
+        return Result.ok(geoQueryPort.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "目的地不存在")));
     }
 
     @Operation(summary = "搜索目的地")

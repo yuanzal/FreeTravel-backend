@@ -1,19 +1,19 @@
 services:
   mysql:
-    image: mysql:8
+    image: mysql:8.0
     mem_limit: 512m
     environment:
       MYSQL_DATABASE: freetravel
       MYSQL_ROOT_PASSWORD: root
     ports:
-      - "3306:3306"
+      - "3307:3306"
     volumes:
       - freetravel_mysql:/var/lib/mysql
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
-  # redis:
-  #   image: redis:7
-  #   mem_limit: 128m
-  #   ports: ["6379:6379"]
+  redis:
+    image: redis:7.0
+    mem_limit: 128m
+    ports: ["6379:6379"]
 
 volumes:
   freetravel_mysql:

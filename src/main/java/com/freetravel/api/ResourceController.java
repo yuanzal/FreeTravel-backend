@@ -8,7 +8,9 @@ import com.freetravel.modules.resource.port.PoiQueryPort;
 import com.freetravel.modules.resource.port.VisaQueryPort;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Arrays;
@@ -18,6 +20,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/resources")
 @RequiredArgsConstructor
+@Validated
 public class ResourceController {
 
     private final PoiQueryPort poiQueryPort;
@@ -45,12 +48,9 @@ public class ResourceController {
     @Operation(summary = "签证查询（护照国 × 目的地）")
     @GetMapping("/visa")
     public Result<ResourceDtos.VisaSummary> visa(
-            @RequestParam String passport,
-            @RequestParam String destination) {
-        if (passport.isBlank() || destination.isBlank()) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "passport 与 destination 必填");
-        }
-        return Result.ok(visaQueryPort.lookup(passport, destination)
+            @RequestParam @NotBlank(message = "passport 必填") String passport,
+            @RequestParam @NotBlank(message = "destination 必填") String destination) {
+        return Result.ok(visaQueryPort.lookup(passport.trim(), destination.trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "暂无该签证政策")));
     }
 }

@@ -11,6 +11,7 @@ public class DestinationDTO {
     private String nameCn;
     private String nameEn;
     private String continent;
+    private String parentId;
     private String coverImageUrl;
     private List<String> tags;
     /** 按查看者护照国注入，非国家固有属性 */

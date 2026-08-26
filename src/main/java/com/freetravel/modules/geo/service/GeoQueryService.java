@@ -33,7 +33,7 @@ public class GeoQueryService implements GeoQueryPort {
         if (keyword == null || keyword.isBlank()) {
             return List.of();
         }
-        return destinationRepository.search(keyword.trim()).stream().map(this::toDto).toList();
+        return destinationRepository.search(keyword.trim()).stream().limit(20).map(this::toDto).toList();
     }
 
     @Override
@@ -54,6 +54,7 @@ public class GeoQueryService implements GeoQueryPort {
         dto.setNameCn(e.getNameCn());
         dto.setNameEn(e.getNameEn());
         dto.setContinent(e.getContinent());
+        dto.setParentId(e.getParentId());
         dto.setCoverImageUrl(e.getCoverImageUrl());
         dto.setTags(parseTags(e.getTagsJson()));
         return dto;
