@@ -78,12 +78,17 @@ public class OpenAiLlmAdapter implements LlmPort {
                 { "title": "...", "days": [ { "dayIndex": 1, "cityId": "PAR", "nodes": [
                   { "nodeId": "n_xxx", "poiId": "poi_xxx", "startTime": "09:00", "endTime": "12:00" }
                 ] } ] }
-                规则：poiId 必须来自候选列表；每天最多 3 个节点；nodeId 唯一。
+                硬性规则：
+                1) 每个 node 的 poiId 必须来自候选列表，禁止编造；
+                2) 每天 2–3 个节点，nodeId 全局唯一；
+                3) 同一天的 cityId 必须与当日所选 POI 的 cityId 一致；
+                4) 尽量避免同一 poiId 在多天重复；多日行程按城市分块（例如巴黎几天再换尼斯）；
+                5) 时间合理：startTime < endTime，同一天节点按时间排序、不重叠。
                 只输出 JSON，无 markdown。
                 """;
         String user = writeJson(Map.of(
                 "brief", brief,
-                "candidatePois", pois.stream().limit(30).toList(),
+                "candidatePois", pois.stream().limit(40).toList(),
                 "replan", replanContext != null && replanContext.isReplan()));
         try {
             String content = chat(system, user);

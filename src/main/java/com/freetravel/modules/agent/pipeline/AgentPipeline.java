@@ -10,6 +10,8 @@ import com.freetravel.modules.agent.tool.PoiSearchTool;
 import com.freetravel.modules.agent.tool.RouteMatrixTool;
 import com.freetravel.modules.agent.tool.VisaLookupTool;
 import com.freetravel.modules.agent.validation.RouteSchemaValidator;
+import com.freetravel.modules.geo.dto.DestinationDTO;
+import com.freetravel.modules.geo.port.GeoQueryPort;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.itinerary.port.ItineraryPort;
 import com.freetravel.modules.resource.dto.ResourceDtos;
@@ -36,6 +38,7 @@ public class AgentPipeline {
     private final AgentProperties agentProperties;
     private final LlmPort llmPort;
     private final GeoSearchTool geoSearchTool;
+    private final GeoQueryPort geoQueryPort;
     private final PoiSearchTool poiSearchTool;
     private final VisaLookupTool visaLookupTool;
     private final RouteMatrixTool routeMatrixTool;
@@ -61,6 +64,7 @@ public class AgentPipeline {
 
         emit(listener, RESEARCH, START);
         List<ResourceDtos.PoiBrief> pois = research(brief);
+        listener.onHint("已检索 " + pois.size() + " 个候选景点，AI 即将开始编排日程");
         emit(listener, RESEARCH, DONE);
 
         emit(listener, PLAN, START);
@@ -133,24 +137,37 @@ public class AgentPipeline {
         for (String dest : brief.getDestinations()) {
             visaLookupTool.visaLookup(brief.getPassportCountry(), dest);
             geoSearchTool.geoSearch(dest);
-            String cityId = resolveCityId(dest);
-            List<ResourceDtos.PoiBrief> pois = poiSearchTool.poiSearch(cityId, brief.getThemes(), 10);
-            if (pois.isEmpty()) {
-                pois = poiSearchTool.poiSearch(cityId, null, 10);
-            }
-            for (ResourceDtos.PoiBrief poi : pois) {
-                if (seen.add(poi.getPoiId())) {
-                    all.add(poi);
+            for (String cityId : resolveCityIds(dest)) {
+                List<ResourceDtos.PoiBrief> pois = poiSearchTool.poiSearch(cityId, brief.getThemes(), 20);
+                if (pois.isEmpty()) {
+                    pois = poiSearchTool.poiSearch(cityId, null, 20);
+                }
+                for (ResourceDtos.PoiBrief poi : pois) {
+                    if (seen.add(poi.getPoiId())) {
+                        all.add(poi);
+                    }
                 }
             }
         }
         return all;
     }
 
-    private String resolveCityId(String destinationId) {
+    /** 国家码展开为下属城市；已是城市则原样。兜底映射保证无子节点时仍有默认城。 */
+    private List<String> resolveCityIds(String destinationId) {
+        List<DestinationDTO> children = geoQueryPort.children(destinationId);
+        if (!children.isEmpty()) {
+            return children.stream().map(DestinationDTO::getDestinationId).toList();
+        }
+        return List.of(fallbackCityId(destinationId));
+    }
+
+    private String fallbackCityId(String destinationId) {
         return switch (destinationId) {
             case "FRA" -> "PAR";
             case "CHE" -> "ZRH";
+            case "ITA" -> "ROM";
+            case "JPN" -> "TYO";
+            case "THA" -> "BKK";
             default -> destinationId;
         };
     }

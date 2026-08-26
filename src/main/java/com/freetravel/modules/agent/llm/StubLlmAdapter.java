@@ -21,7 +21,10 @@ public class StubLlmAdapter implements LlmPort {
 
     private static final Map<String, String> COUNTRY_TO_CITY = Map.of(
             "FRA", "PAR",
-            "CHE", "ZRH");
+            "CHE", "ZRH",
+            "ITA", "ROM",
+            "JPN", "TYO",
+            "THA", "BKK");
 
     @Override
     public String promptVersion() {

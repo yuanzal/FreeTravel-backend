@@ -215,6 +215,12 @@ public class AgentPlanService {
                 public void onTraceDetail(String step, Object detail) {
                     appendTrace(taskId, step, "detail", writeJson(detail));
                 }
+
+                @Override
+                public void onHint(String message) {
+                    appendTrace(taskId, "pipeline", "hint", writeJson(Map.of("message", message)));
+                    emit(taskId, "hint", Map.of("message", message));
+                }
             };
 
             RouteDTO route = agentPipeline.run(taskId, request, listener);

@@ -24,4 +24,8 @@ public interface PipelineStepListener {
     /** M3-F7：记录阶段详情（如 Intent brief）供 Trace 演示 */
     default void onTraceDetail(String step, Object detail) {
     }
+
+    /** 阶段可读提示（如 Research 候选 POI 数量），经 SSE hint 推送 */
+    default void onHint(String message) {
+    }
 }
