@@ -24,6 +24,11 @@ public final class AgentDtos {
         private String passportCountry;
         private String userPrompt;
         private String conversationId;
+        /** replan 时携带 */
+        private String sourceRouteId;
+        private List<String> lockedNodeIds;
+        private Integer replanDayIndex;
+        private Integer sourceVersion;
     }
 
     @Data
@@ -33,6 +38,8 @@ public final class AgentDtos {
         private List<String> lockedNodeIds;
         private String userPrompt;
         private Integer version;
+        /** 指定重规划的天；为空则重规划所有未锁定天 */
+        private Integer replanDayIndex;
     }
 
     @Data
@@ -60,6 +67,10 @@ public final class AgentDtos {
     @Data
     public static class TraceView {
         private String taskId;
+        private String status;
+        private String routeId;
+        private String createdAt;
+        private Integer eventCount;
         private List<Map<String, Object>> events;
     }
 }

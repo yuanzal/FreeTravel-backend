@@ -2,11 +2,14 @@ package com.freetravel.modules.agent.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.freetravel.common.error.BusinessException;
+import com.freetravel.common.error.AgentTaskErrors;
 import com.freetravel.common.error.ErrorCode;
 import com.freetravel.modules.agent.domain.AgentTaskEntity;
 import com.freetravel.modules.agent.domain.AgentTaskStatus;
 import com.freetravel.modules.agent.domain.AgentTraceEventEntity;
 import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.limit.AgentRateLimitService;
+import com.freetravel.modules.agent.limit.AgentTokenBudgetService;
 import com.freetravel.modules.agent.pipeline.AgentPipeline;
 import com.freetravel.modules.agent.pipeline.PipelineStepListener;
 import com.freetravel.modules.agent.repository.AgentTaskRepository;
@@ -36,6 +39,9 @@ public class AgentPlanService {
     private final ItineraryPort itineraryPort;
     private final ObjectMapper objectMapper;
     private final Executor agentExecutor;
+    private final AgentRateLimitService rateLimitService;
+    private final PlanRequestEnricher planRequestEnricher;
+    private final AgentTokenBudgetService tokenBudgetService;
 
     private final Map<String, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
 
@@ -45,17 +51,25 @@ public class AgentPlanService {
             AgentPipeline agentPipeline,
             ItineraryPort itineraryPort,
             ObjectMapper objectMapper,
-            @Qualifier("agentExecutor") Executor agentExecutor) {
+            @Qualifier("agentExecutor") Executor agentExecutor,
+            AgentRateLimitService rateLimitService,
+            PlanRequestEnricher planRequestEnricher,
+            AgentTokenBudgetService tokenBudgetService) {
         this.taskRepository = taskRepository;
         this.traceRepository = traceRepository;
         this.agentPipeline = agentPipeline;
         this.itineraryPort = itineraryPort;
         this.objectMapper = objectMapper;
         this.agentExecutor = agentExecutor;
+        this.rateLimitService = rateLimitService;
+        this.planRequestEnricher = planRequestEnricher;
+        this.tokenBudgetService = tokenBudgetService;
     }
 
     @Transactional
-    public AgentDtos.AgentTaskDTO createPlan(Long userId, AgentDtos.PlanRequest request) {
+    public AgentDtos.AgentTaskDTO createPlan(Long userId, AgentDtos.PlanRequest request, String clientIp) {
+        rateLimitService.checkPlanAllowed(userId, clientIp);
+        request = planRequestEnricher.enrich(userId, request);
         AgentTaskEntity task = new AgentTaskEntity();
         task.setId("tsk_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         task.setStatus(AgentTaskStatus.QUEUED);
@@ -84,14 +98,45 @@ public class AgentPlanService {
     }
 
     @Transactional
-    public AgentDtos.AgentTaskDTO replan(Long userId, AgentDtos.ReplanRequest request) {
+    public AgentDtos.AgentTaskDTO replan(Long userId, AgentDtos.ReplanRequest request, String clientIp) {
+        rateLimitService.checkReplanAllowed(userId, clientIp);
+        RouteDTO source = itineraryPort.findById(request.getSourceRouteId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "源行程不存在"));
+        if (request.getVersion() != null && !request.getVersion().equals(source.getVersion())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "行程版本冲突，请刷新后重试");
+        }
         AgentDtos.PlanRequest planRequest = new AgentDtos.PlanRequest();
-        planRequest.setDestinations(List.of("FRA"));
-        planRequest.setDays(3);
+        planRequest.setDestinations(deriveDestinations(source));
+        planRequest.setDays(source.getDays() != null ? source.getDays().size() : 1);
         planRequest.setUserPrompt(request.getUserPrompt());
         planRequest.setPassportCountry("CHN");
-        // 骨架：完整 replan 在 M4 从 sourceRoute 推导；此处开新任务
-        return createPlan(userId, planRequest);
+        planRequest.setSourceRouteId(request.getSourceRouteId());
+        planRequest.setLockedNodeIds(request.getLockedNodeIds());
+        planRequest.setReplanDayIndex(request.getReplanDayIndex());
+        planRequest.setSourceVersion(request.getVersion() != null ? request.getVersion() : source.getVersion());
+        return createPlan(userId, planRequest, clientIp);
+    }
+
+    private List<String> deriveDestinations(RouteDTO route) {
+        if (route.getDays() == null || route.getDays().isEmpty()) {
+            return List.of("FRA");
+        }
+        List<String> cities = route.getDays().stream()
+                .map(RouteDTO.DayPlan::getCityId)
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (cities.isEmpty()) {
+            return List.of("FRA");
+        }
+        return cities.stream()
+                .map(city -> switch (city) {
+                    case "PAR" -> "FRA";
+                    case "ZRH" -> "CHE";
+                    default -> city;
+                })
+                .distinct()
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -101,9 +146,12 @@ public class AgentPlanService {
 
     @Transactional(readOnly = true)
     public AgentDtos.TraceView getTrace(String taskId) {
-        requireTask(taskId);
+        AgentTaskEntity task = requireTask(taskId);
         AgentDtos.TraceView view = new AgentDtos.TraceView();
         view.setTaskId(taskId);
+        view.setStatus(task.getStatus());
+        view.setRouteId(task.getRouteId());
+        view.setCreatedAt(task.getCreatedAt().toString());
         List<Map<String, Object>> events = new ArrayList<>();
         for (AgentTraceEventEntity e : traceRepository.findByTaskIdOrderByCreatedAtAsc(taskId)) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -114,6 +162,7 @@ public class AgentPlanService {
             events.add(m);
         }
         view.setEvents(events);
+        view.setEventCount(events.size());
         return view;
     }
 
@@ -145,6 +194,7 @@ public class AgentPlanService {
         try {
             task.setStatus(AgentTaskStatus.RUNNING);
             taskRepository.save(task);
+            tokenBudgetService.startTask(taskId);
 
             AgentDtos.PlanRequest request = objectMapper.readValue(task.getRequestJson(), AgentDtos.PlanRequest.class);
             PipelineStepListener listener = new PipelineStepListener() {
@@ -160,10 +210,25 @@ public class AgentPlanService {
                     appendTrace(taskId, "pipeline", "partial", "{\"title\":\"" + draft.getTitle() + "\"}");
                     emit(taskId, "partial", draft);
                 }
+
+                @Override
+                public void onTraceDetail(String step, Object detail) {
+                    appendTrace(taskId, step, "detail", writeJson(detail));
+                }
             };
 
             RouteDTO route = agentPipeline.run(taskId, request, listener);
-            route = itineraryPort.saveDraft(taskId, route);
+            if (request.getSourceRouteId() != null && !request.getSourceRouteId().isBlank()) {
+                int expectedVersion = request.getSourceVersion() != null
+                        ? request.getSourceVersion()
+                        : itineraryPort.findById(request.getSourceRouteId())
+                                .map(RouteDTO::getVersion)
+                                .orElse(1);
+                route = itineraryPort.updateReplanResult(
+                        request.getSourceRouteId(), expectedVersion, route, taskId);
+            } else {
+                route = itineraryPort.saveDraft(taskId, route);
+            }
 
             task.setRouteId(route.getRouteId());
             task.setEnrichmentStatus(route.getEnrichmentStatus());
@@ -172,18 +237,22 @@ public class AgentPlanService {
                     : AgentTaskStatus.SUCCESS);
             taskRepository.save(task);
             appendTrace(taskId, "pipeline", "done", "{\"routeId\":\"" + route.getRouteId() + "\"}");
+            appendTrace(taskId, "pipeline", "tokens", "{\"used\":" + tokenBudgetService.usage(taskId) + "}");
             emit(taskId, "partial", route);
             emit(taskId, "done", toDto(task));
             completeEmitters(taskId);
         } catch (Exception ex) {
             log.error("Agent pipeline failed taskId={}", taskId, ex);
             task.setStatus(AgentTaskStatus.FAILED);
-            task.setErrorCode("AGENT_FAILED");
-            task.setErrorMessage(ex.getMessage());
+            ErrorCode errorCode = AgentTaskErrors.resolveCode(ex);
+            task.setErrorCode(AgentTaskErrors.codeOf(errorCode));
+            task.setErrorMessage(AgentTaskErrors.messageFor(ex));
             taskRepository.save(task);
             appendTrace(taskId, "pipeline", "failed", "{\"message\":\"" + ex.getMessage() + "\"}");
             emit(taskId, "done", toDto(task));
             completeEmitters(taskId);
+        } finally {
+            tokenBudgetService.finishTask(taskId);
         }
     }
 

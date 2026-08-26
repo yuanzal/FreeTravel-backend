@@ -1,11 +1,17 @@
 package com.freetravel.modules.agent.pipeline;
 
+import com.freetravel.config.AgentProperties;
 import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.limit.AgentTokenBudgetService;
+import com.freetravel.modules.agent.llm.LlmPort;
+import com.freetravel.modules.agent.llm.ReplanContext;
 import com.freetravel.modules.agent.tool.GeoSearchTool;
 import com.freetravel.modules.agent.tool.PoiSearchTool;
 import com.freetravel.modules.agent.tool.RouteMatrixTool;
 import com.freetravel.modules.agent.tool.VisaLookupTool;
+import com.freetravel.modules.agent.validation.RouteSchemaValidator;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
+import com.freetravel.modules.itinerary.port.ItineraryPort;
 import com.freetravel.modules.resource.dto.ResourceDtos;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,37 +20,43 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 import static com.freetravel.modules.agent.pipeline.AgentPipelinePhases.*;
 
 /**
- * Plan-and-Execute 骨架：Intent → Research → Plan → Enrich → Critic。
- * M3 接入假/真 LLM；此处用确定性 Stub 产出合法 RouteDTO。
+ * Plan-and-Execute：Intent → Research → Plan → Enrich → Critic。
+ * LLM 通过 {@link LlmPort} 注入；mock-llm=true 时为确定性 Stub。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AgentPipeline {
 
-    private static final Map<String, String> COUNTRY_TO_CITY = Map.of(
-            "FRA", "PAR",
-            "CHE", "ZRH");
-
+    private final AgentProperties agentProperties;
+    private final LlmPort llmPort;
     private final GeoSearchTool geoSearchTool;
     private final PoiSearchTool poiSearchTool;
     private final VisaLookupTool visaLookupTool;
     private final RouteMatrixTool routeMatrixTool;
+    private final RouteSchemaValidator routeSchemaValidator;
+    private final ItineraryPort itineraryPort;
+    private final AgentTokenBudgetService tokenBudgetService;
+
+    private static final int TOKENS_INTENT = 400;
+    private static final int TOKENS_DRAFT = 2500;
 
     public RouteDTO run(String taskId, AgentDtos.PlanRequest request) {
         return run(taskId, request, PipelineStepListener.NOOP);
     }
 
     public RouteDTO run(String taskId, AgentDtos.PlanRequest request, PipelineStepListener listener) {
+        ReplanContext replanContext = buildReplanContext(request);
+
         emit(listener, INTENT, START);
-        AgentDtos.PlanningBrief brief = intent(request);
+        tokenBudgetService.record(taskId, TOKENS_INTENT);
+        AgentDtos.PlanningBrief brief = llmPort.parseIntent(request);
+        listener.onTraceDetail(INTENT, brief);
         emit(listener, INTENT, DONE);
 
         emit(listener, RESEARCH, START);
@@ -52,8 +64,7 @@ public class AgentPipeline {
         emit(listener, RESEARCH, DONE);
 
         emit(listener, PLAN, START);
-        RouteDTO draft = plan(taskId, brief, pois);
-        listener.onPartial(draft);
+        RouteDTO draft = planWithCritic(taskId, brief, pois, replanContext, listener);
         emit(listener, PLAN, DONE);
 
         emit(listener, ENRICH, START);
@@ -62,26 +73,58 @@ public class AgentPipeline {
         emit(listener, ENRICH, DONE);
 
         emit(listener, CRITIC, START);
-        critic(draft);
+        routeSchemaValidator.validate(draft);
+        critic(draft, pois);
         emit(listener, CRITIC, DONE);
 
         return draft;
     }
 
-    private void emit(PipelineStepListener listener, String phase, String status) {
-        listener.onStep(phase, status);
+    private ReplanContext buildReplanContext(AgentDtos.PlanRequest request) {
+        if (request.getSourceRouteId() == null || request.getSourceRouteId().isBlank()) {
+            return ReplanContext.none();
+        }
+        RouteDTO existing = itineraryPort.findById(request.getSourceRouteId())
+                .orElseThrow(() -> new IllegalStateException("源行程不存在: " + request.getSourceRouteId()));
+        ReplanContext ctx = new ReplanContext();
+        ctx.setExistingRoute(existing);
+        ctx.setLockedNodeIds(request.getLockedNodeIds());
+        ctx.setReplanDayIndex(request.getReplanDayIndex());
+        return ctx;
     }
 
-    private AgentDtos.PlanningBrief intent(AgentDtos.PlanRequest request) {
-        AgentDtos.PlanningBrief brief = new AgentDtos.PlanningBrief();
-        brief.setDestinations(request.getDestinations());
-        brief.setDays(request.getDays());
-        brief.setBudget(request.getBudget() != null ? request.getBudget() : "MID");
-        brief.setPassportCountry(request.getPassportCountry() != null ? request.getPassportCountry() : "CHN");
-        brief.setConstraints(request.getUserPrompt());
-        brief.setThemes(List.of("艺术", "自然"));
-        brief.setPace("relaxed");
-        return brief;
+    private RouteDTO planWithCritic(
+            String taskId,
+            AgentDtos.PlanningBrief brief,
+            List<ResourceDtos.PoiBrief> pois,
+            ReplanContext replanContext,
+            PipelineStepListener listener) {
+        int maxRetries = agentProperties.getAgent().getCritic().getMaxRetries();
+        RouteDTO draft = null;
+        List<String> reasons = new ArrayList<>();
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                tokenBudgetService.record(taskId, TOKENS_DRAFT);
+                draft = llmPort.draftPlan(taskId, brief, pois, replanContext);
+                listener.onPartial(draft);
+                routeSchemaValidator.validate(draft);
+                critic(draft, pois);
+                return draft;
+            } catch (Exception ex) {
+                reasons.add(ex.getMessage());
+                log.warn("Critic attempt {} failed: {}", attempt, ex.getMessage());
+            }
+        }
+        if (draft != null) {
+            log.warn("Critic exhausted, returning degraded draft: {}", reasons);
+            draft.setEnrichmentStatus("DEGRADED");
+            return draft;
+        }
+        throw new IllegalStateException("Critic failed: " + String.join("; ", reasons));
+    }
+
+    private void emit(PipelineStepListener listener, String phase, String status) {
+        listener.onStep(phase, status);
     }
 
     private List<ResourceDtos.PoiBrief> research(AgentDtos.PlanningBrief brief) {
@@ -105,68 +148,30 @@ public class AgentPipeline {
     }
 
     private String resolveCityId(String destinationId) {
-        return COUNTRY_TO_CITY.getOrDefault(destinationId, destinationId);
-    }
-
-    private List<ResourceDtos.PoiBrief> poisForCity(List<ResourceDtos.PoiBrief> pois, String cityId) {
-        List<ResourceDtos.PoiBrief> cityPois = pois.stream()
-                .filter(p -> cityId.equals(p.getCityId()))
-                .toList();
-        return cityPois.isEmpty() ? pois : cityPois;
-    }
-
-    private RouteDTO plan(String taskId, AgentDtos.PlanningBrief brief, List<ResourceDtos.PoiBrief> pois) {
-        RouteDTO route = new RouteDTO();
-        route.setGeneratedBy("AGENT_PLAN_EXECUTE");
-        route.setAgentTaskId(taskId);
-        route.setPromptVersion("stub-v0");
-        String titleDest = String.join("+", brief.getDestinations());
-        route.setTitle(titleDest + " " + brief.getDays() + " 日游");
-        route.setVersion(1);
-
-        List<RouteDTO.DayPlan> days = new ArrayList<>();
-        List<String> dests = brief.getDestinations();
-        int dayCount = brief.getDays();
-        for (int d = 1; d <= dayCount; d++) {
-            String destCode = dests.get((d - 1) % dests.size());
-            String cityId = resolveCityId(destCode);
-            List<ResourceDtos.PoiBrief> dayPois = poisForCity(pois, cityId);
-
-            RouteDTO.DayPlan day = new RouteDTO.DayPlan();
-            day.setDayIndex(d);
-            day.setCityId(dayPois.isEmpty() ? cityId : dayPois.get(0).getCityId());
-            List<RouteDTO.Node> nodes = new ArrayList<>();
-            int perDay = Math.min(3, dayPois.size());
-            for (int i = 0; i < perDay; i++) {
-                ResourceDtos.PoiBrief poi = dayPois.get((d - 1 + i) % Math.max(dayPois.size(), 1));
-                if (dayPois.isEmpty()) {
-                    break;
-                }
-                RouteDTO.Node node = new RouteDTO.Node();
-                node.setNodeId("n_" + UUID.randomUUID().toString().substring(0, 8));
-                node.setPoiId(poi.getPoiId());
-                node.setStartTime(String.format("%02d:00", 9 + i * 3));
-                node.setEndTime(String.format("%02d:00", 11 + i * 3));
-                nodes.add(node);
-            }
-            day.setNodes(nodes);
-            days.add(day);
-        }
-        route.setDays(days);
-        return route;
+        return switch (destinationId) {
+            case "FRA" -> "PAR";
+            case "CHE" -> "ZRH";
+            default -> destinationId;
+        };
     }
 
     private void enrich(RouteDTO draft, List<ResourceDtos.PoiBrief> pois) {
         try {
-            if (pois.size() >= 2) {
-                var points = pois.stream()
-                        .limit(3)
-                        .map(p -> new com.freetravel.modules.integration.port.RouteMatrixPort.Point(p.getPoiId(), 0, 0))
-                        .toList();
-                var legs = routeMatrixTool.routeMatrix(points);
-                if (draft.getDays() != null && !draft.getDays().isEmpty()) {
-                    List<RouteDTO.Node> nodes = draft.getDays().get(0).getNodes();
-                    for (int i = 0; i < nodes.size() && i < legs.size(); i++) {
+            if (pois.size() >= 2 && draft.getDays() != null) {
+                for (RouteDTO.DayPlan day : draft.getDays()) {
+                    if (day.getNodes() == null || day.getNodes().size() < 2) {
+                        continue;
+                    }
+                    var points = day.getNodes().stream()
+                            .filter(n -> n.getPoiId() != null)
+                            .map(n -> new com.freetravel.modules.integration.port.RouteMatrixPort.Point(n.getPoiId(), 0, 0))
+                            .toList();
+                    if (points.size() < 2) {
+                        continue;
+                    }
+                    var legs = routeMatrixTool.routeMatrix(points);
+                    List<RouteDTO.Node> nodes = day.getNodes();
+                    for (int i = 0; i < nodes.size() - 1 && i < legs.size(); i++) {
                         var leg = legs.get(i);
                         RouteDTO.TransitToNext t = new RouteDTO.TransitToNext();
                         t.setMode(leg.mode());
@@ -176,22 +181,22 @@ public class AgentPipeline {
                     }
                 }
             }
-            draft.setEnrichmentStatus("OK");
+            if (draft.getEnrichmentStatus() == null) {
+                draft.setEnrichmentStatus("OK");
+            }
         } catch (Exception e) {
             log.warn("enrich degraded: {}", e.getMessage());
             draft.setEnrichmentStatus("DEGRADED");
         }
     }
 
-    private void critic(RouteDTO draft) {
-        if (draft.getDays() == null || draft.getDays().isEmpty()) {
-            throw new IllegalStateException("Critic: empty route");
-        }
-        boolean hasPoi = draft.getDays().stream()
+    private void critic(RouteDTO draft, List<ResourceDtos.PoiBrief> pois) {
+        Set<String> allowed = pois.stream().map(ResourceDtos.PoiBrief::getPoiId).collect(java.util.stream.Collectors.toSet());
+        boolean grounded = draft.getDays().stream()
                 .flatMap(d -> d.getNodes() == null ? java.util.stream.Stream.empty() : d.getNodes().stream())
-                .anyMatch(n -> n.getPoiId() != null);
-        if (!hasPoi) {
-            throw new IllegalStateException("Critic: no grounded poiId");
+                .anyMatch(n -> n.getPoiId() != null && allowed.contains(n.getPoiId()));
+        if (!grounded) {
+            throw new IllegalStateException("Critic: poiId not from research");
         }
     }
 }

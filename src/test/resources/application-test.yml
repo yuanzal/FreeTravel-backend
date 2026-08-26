@@ -24,3 +24,8 @@ freetravel:
     mock-llm: true
     executor:
       pool-size: 1
+  rate-limit:
+    enabled: true
+    plan-max-per-window: 50
+    replan-max-per-window: 50
+    window-minutes: 60

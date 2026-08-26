@@ -20,4 +20,8 @@ public interface PipelineStepListener {
     void onStep(String phase, String status);
 
     void onPartial(RouteDTO draft);
+
+    /** M3-F7：记录阶段详情（如 Intent brief）供 Trace 演示 */
+    default void onTraceDetail(String step, Object detail) {
+    }
 }

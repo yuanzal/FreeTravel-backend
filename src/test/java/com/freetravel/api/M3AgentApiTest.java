@@ -123,7 +123,10 @@ class M3AgentApiTest {
         mockMvc.perform(get("/api/v1/agent/trace/{taskId}", taskId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.events").isArray())
-                .andExpect(jsonPath("$.data.events[?(@.eventType == 'step')]").exists());
+                .andExpect(jsonPath("$.data.events[?(@.eventType == 'step')]").exists())
+                .andExpect(jsonPath("$.data.events[?(@.eventType == 'detail')]").exists())
+                .andExpect(jsonPath("$.data.status").exists())
+                .andExpect(jsonPath("$.data.eventCount").isNumber());
     }
 
     @Test

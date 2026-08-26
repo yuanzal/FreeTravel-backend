@@ -18,4 +18,7 @@ public interface ItineraryPort {
 
     /** Agent 草稿落库（可匿名） */
     RouteDTO saveDraft(String agentTaskId, RouteDTO route);
+
+    /** HITL replan 完成后更新已有行程 */
+    RouteDTO updateReplanResult(String routeId, int expectedVersion, RouteDTO route, String agentTaskId);
 }

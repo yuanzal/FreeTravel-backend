@@ -1,6 +1,7 @@
 package com.freetravel.api;
 
 import com.freetravel.common.api.Result;
+import com.freetravel.common.web.ClientIpResolver;
 import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.agent.service.AgentPlanService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -11,6 +12,8 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import jakarta.servlet.http.HttpServletRequest;
 
 @Tag(name = "agent")
 @RestController
@@ -24,8 +27,12 @@ public class AgentController {
     @PostMapping("/plan")
     public Result<AgentDtos.AgentTaskDTO> plan(
             Authentication authentication,
+            HttpServletRequest httpRequest,
             @Valid @RequestBody AgentDtos.PlanRequest request) {
-        return Result.ok(agentPlanService.createPlan(currentUserId(authentication), request));
+        return Result.ok(agentPlanService.createPlan(
+                currentUserId(authentication),
+                request,
+                ClientIpResolver.resolve(httpRequest)));
     }
 
     @Operation(summary = "查询任务状态/结果")
@@ -44,8 +51,12 @@ public class AgentController {
     @PostMapping("/replan")
     public Result<AgentDtos.AgentTaskDTO> replan(
             Authentication authentication,
+            HttpServletRequest httpRequest,
             @Valid @RequestBody AgentDtos.ReplanRequest request) {
-        return Result.ok(agentPlanService.replan(currentUserId(authentication), request));
+        return Result.ok(agentPlanService.replan(
+                currentUserId(authentication),
+                request,
+                ClientIpResolver.resolve(httpRequest)));
     }
 
     @Operation(summary = "Trace 查询")

@@ -44,6 +44,16 @@ freetravel:
     critic:
       max-retries: 2
     mock-llm: true
+  llm:
+    api-key: ${FREETRAVEL_LLM_API_KEY:}
+    base-url: https://api.openai.com/v1
+    model: gpt-4o-mini
+  rate-limit:
+    enabled: true
+    plan-max-per-window: 10
+    replan-max-per-window: 20
+    window-minutes: 60
+    max-tokens-per-task: 50000
   cors:
     allowed-origins: http://localhost:5173,http://localhost:3000
 

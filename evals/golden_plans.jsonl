@@ -1,2 +1,10 @@
 {"id":"gp_001","destinations":["FRA"],"days":3,"budget":"MID","passportCountry":"CHN","userPrompt":"艺术与轻松节奏","expectSchemaPass":true}
 {"id":"gp_002","destinations":["CHE"],"days":4,"budget":"HIGH","passportCountry":"CHN","userPrompt":"自然徒步，每天最多3景点","expectSchemaPass":true}
+{"id":"gp_003","destinations":["FRA"],"days":2,"budget":"LOW","passportCountry":"CHN","userPrompt":"博物馆为主","expectSchemaPass":true}
+{"id":"gp_004","destinations":["CHE"],"days":3,"budget":"MID","passportCountry":"CHN","userPrompt":"喜欢自然","expectSchemaPass":true}
+{"id":"gp_005","destinations":["FRA","CHE"],"days":5,"budget":"HIGH","passportCountry":"CHN","userPrompt":"法瑞联游，不要太赶","expectSchemaPass":true}
+{"id":"gp_006","destinations":["FRA"],"days":5,"budget":"MID","passportCountry":"CHN","userPrompt":"经典巴黎","expectSchemaPass":true}
+{"id":"gp_007","destinations":["CHE"],"days":2,"budget":"MID","passportCountry":"CHN","userPrompt":"苏黎世周末","expectSchemaPass":true}
+{"id":"gp_008","destinations":["FRA"],"days":4,"budget":"HIGH","passportCountry":"CHN","userPrompt":"艺术和美食","expectSchemaPass":true}
+{"id":"gp_009","destinations":["CHE"],"days":5,"budget":"LOW","passportCountry":"CHN","userPrompt":"雪山与湖泊","expectSchemaPass":true}
+{"id":"gp_010","destinations":["FRA","CHE"],"days":8,"budget":"MID","passportCountry":"CHN","userPrompt":"8天法瑞，每天最多3个景点","expectSchemaPass":true}
