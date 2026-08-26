@@ -8,11 +8,11 @@ import com.freetravel.modules.agent.domain.AgentTaskStatus;
 import com.freetravel.modules.agent.domain.AgentTraceEventEntity;
 import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.agent.pipeline.AgentPipeline;
+import com.freetravel.modules.agent.pipeline.PipelineStepListener;
 import com.freetravel.modules.agent.repository.AgentTaskRepository;
 import com.freetravel.modules.agent.repository.AgentTraceEventRepository;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.itinerary.port.ItineraryPort;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -118,13 +118,19 @@ public class AgentPlanService {
     }
 
     public SseEmitter stream(String taskId) {
-        requireTask(taskId);
+        AgentTaskEntity task = requireTask(taskId);
         SseEmitter emitter = new SseEmitter(0L);
         emitters.computeIfAbsent(taskId, k -> Collections.synchronizedList(new ArrayList<>())).add(emitter);
         emitter.onCompletion(() -> removeEmitter(taskId, emitter));
         emitter.onTimeout(() -> removeEmitter(taskId, emitter));
+
         try {
-            emitter.send(SseEmitter.event().name("step").data(Map.of("status", "subscribed", "taskId", taskId)));
+            replayTraceSteps(taskId, emitter);
+            if (isTerminal(task.getStatus())) {
+                sendTerminalSnapshot(task, emitter);
+                emitter.complete();
+                removeEmitter(taskId, emitter);
+            }
         } catch (IOException e) {
             emitter.completeWithError(e);
         }
@@ -139,11 +145,24 @@ public class AgentPlanService {
         try {
             task.setStatus(AgentTaskStatus.RUNNING);
             taskRepository.save(task);
-            appendTrace(taskId, "pipeline", "step", "{\"phase\":\"START\"}");
-            emit(taskId, "step", Map.of("phase", "START"));
 
             AgentDtos.PlanRequest request = objectMapper.readValue(task.getRequestJson(), AgentDtos.PlanRequest.class);
-            RouteDTO route = agentPipeline.run(taskId, request);
+            PipelineStepListener listener = new PipelineStepListener() {
+                @Override
+                public void onStep(String phase, String status) {
+                    Map<String, String> payload = Map.of("phase", phase, "status", status);
+                    appendTrace(taskId, phase, "step", writeJson(payload));
+                    emit(taskId, "step", payload);
+                }
+
+                @Override
+                public void onPartial(RouteDTO draft) {
+                    appendTrace(taskId, "pipeline", "partial", "{\"title\":\"" + draft.getTitle() + "\"}");
+                    emit(taskId, "partial", draft);
+                }
+            };
+
+            RouteDTO route = agentPipeline.run(taskId, request, listener);
             route = itineraryPort.saveDraft(taskId, route);
 
             task.setRouteId(route.getRouteId());
@@ -162,9 +181,45 @@ public class AgentPlanService {
             task.setErrorCode("AGENT_FAILED");
             task.setErrorMessage(ex.getMessage());
             taskRepository.save(task);
+            appendTrace(taskId, "pipeline", "failed", "{\"message\":\"" + ex.getMessage() + "\"}");
             emit(taskId, "done", toDto(task));
             completeEmitters(taskId);
         }
+    }
+
+    private void replayTraceSteps(String taskId, SseEmitter emitter) throws IOException {
+        for (AgentTraceEventEntity e : traceRepository.findByTaskIdOrderByCreatedAtAsc(taskId)) {
+            if (!"step".equals(e.getEventType())) {
+                continue;
+            }
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, String> payload = objectMapper.readValue(e.getPayloadJson(), Map.class);
+                emitter.send(SseEmitter.event().name("step").data(payload));
+            } catch (Exception ex) {
+                log.debug("skip trace replay taskId={} step={}", taskId, e.getStep());
+            }
+        }
+    }
+
+    private void sendTerminalSnapshot(AgentTaskEntity task, SseEmitter emitter) throws IOException {
+        if (task.getRouteId() != null) {
+            itineraryPort.findById(task.getRouteId()).ifPresent(route -> {
+                try {
+                    emitter.send(SseEmitter.event().name("partial").data(route));
+                } catch (IOException e) {
+                    log.debug("partial replay failed taskId={}", task.getId());
+                }
+            });
+        }
+        emitter.send(SseEmitter.event().name("done").data(toDto(task)));
+    }
+
+    private boolean isTerminal(String status) {
+        return AgentTaskStatus.SUCCESS.equals(status)
+                || AgentTaskStatus.DEGRADED.equals(status)
+                || AgentTaskStatus.FAILED.equals(status)
+                || AgentTaskStatus.CANCELLED.equals(status);
     }
 
     private AgentTaskEntity requireTask(String taskId) {
@@ -203,6 +258,14 @@ public class AgentPlanService {
         List<SseEmitter> list = emitters.get(taskId);
         if (list != null) {
             list.remove(emitter);
+        }
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception e) {
+            return "{}";
         }
     }
 
