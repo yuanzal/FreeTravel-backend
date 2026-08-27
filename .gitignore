@@ -47,3 +47,11 @@ desktop.ini
 # Spring / runtime
 *.pid
 .spring-boot-devtools.restart
+
+# DR5HN CSC 离线数据（体积大，本地 npm run geo:fetch-csc 下载）
+data/geo/csc/*.gz
+data/geo/csc/*.json
+data/geo/csc/_*
+
+# Node scripts (import-dr5hn)
+node_modules/

@@ -1,0 +1,9 @@
+{
+  "skipCountryIso3": ["TWN", "HKG", "MAC"],
+  "skipStateCscIds": [2255],
+  "skipRegionCodesByCountry": {
+    "CHN": ["TW"]
+  },
+  "countryNameOverrides": {},
+  "notes": "TWN/HKG/MAC 以本地 SEED 为准；CHN-TW 因 CSC 城市错挂江苏数据而排除"
+}

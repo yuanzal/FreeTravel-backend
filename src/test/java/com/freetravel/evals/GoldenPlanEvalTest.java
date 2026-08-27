@@ -6,6 +6,7 @@ import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.agent.pipeline.AgentPipeline;
 import com.freetravel.modules.agent.pipeline.PipelineStepListener;
 import com.freetravel.modules.agent.validation.RouteSchemaValidator;
+import com.freetravel.modules.geo.domain.DestinationLevel;
 import com.freetravel.modules.geo.domain.DestinationEntity;
 import com.freetravel.modules.geo.repository.DestinationRepository;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
@@ -62,11 +63,11 @@ class GoldenPlanEvalTest {
         poiRepository.deleteAll();
         destinationRepository.deleteAll();
 
-        destination("FRA", "法国", "France", "EUROPE", "EUR", true, 1);
-        destination("CHE", "瑞士", "Switzerland", "EUROPE", "EUR", true, 2);
-        destination("EUR", "欧洲", "Europe", "EUROPE", null, false, null);
-        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", false, null);
-        destination("ZRH", "苏黎世", "Zurich", "EUROPE", "CHE", false, null);
+        destination("FRA", "法国", "France", "EUROPE", "EUR", DestinationLevel.COUNTRY, true, 1);
+        destination("CHE", "瑞士", "Switzerland", "EUROPE", "EUR", DestinationLevel.COUNTRY, true, 2);
+        destination("EUR", "欧洲", "Europe", "EUROPE", null, DestinationLevel.CONTINENT, false, null);
+        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", DestinationLevel.CITY, false, null);
+        destination("ZRH", "苏黎世", "Zurich", "EUROPE", "CHE", DestinationLevel.CITY, false, null);
 
         poi("poi_louvre", "PAR", "卢浮宫");
         poi("poi_eiffel", "PAR", "埃菲尔铁塔");
@@ -179,16 +180,18 @@ class GoldenPlanEvalTest {
     }
 
     private void destination(String id, String cn, String en, String continent, String parent,
-                             boolean hot, Integer rank) {
+                             DestinationLevel level, boolean hot, Integer rank) {
         DestinationEntity e = new DestinationEntity();
         e.setId(id);
         e.setNameCn(cn);
         e.setNameEn(en);
         e.setContinent(continent);
         e.setParentId(parent);
+        e.setLevel(level);
         e.setTagsJson("[\"demo\"]");
         e.setHot(hot);
         e.setHotRank(rank);
+        e.setSearchText(cn + " " + en + " " + id);
         destinationRepository.save(e);
     }
 

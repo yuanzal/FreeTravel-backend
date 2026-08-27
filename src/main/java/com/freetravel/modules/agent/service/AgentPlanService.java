@@ -42,6 +42,7 @@ public class AgentPlanService {
     private final AgentRateLimitService rateLimitService;
     private final PlanRequestEnricher planRequestEnricher;
     private final AgentTokenBudgetService tokenBudgetService;
+    private final PlanDestinationValidator planDestinationValidator;
 
     private final Map<String, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
 
@@ -54,7 +55,8 @@ public class AgentPlanService {
             @Qualifier("agentExecutor") Executor agentExecutor,
             AgentRateLimitService rateLimitService,
             PlanRequestEnricher planRequestEnricher,
-            AgentTokenBudgetService tokenBudgetService) {
+            AgentTokenBudgetService tokenBudgetService,
+            PlanDestinationValidator planDestinationValidator) {
         this.taskRepository = taskRepository;
         this.traceRepository = traceRepository;
         this.agentPipeline = agentPipeline;
@@ -64,12 +66,14 @@ public class AgentPlanService {
         this.rateLimitService = rateLimitService;
         this.planRequestEnricher = planRequestEnricher;
         this.tokenBudgetService = tokenBudgetService;
+        this.planDestinationValidator = planDestinationValidator;
     }
 
     @Transactional
     public AgentDtos.AgentTaskDTO createPlan(Long userId, AgentDtos.PlanRequest request, String clientIp) {
         rateLimitService.checkPlanAllowed(userId, clientIp);
         request = planRequestEnricher.enrich(userId, request);
+        planDestinationValidator.validate(request.getDestinations());
         AgentTaskEntity task = new AgentTaskEntity();
         task.setId("tsk_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         task.setStatus(AgentTaskStatus.QUEUED);
@@ -119,7 +123,7 @@ public class AgentPlanService {
 
     private List<String> deriveDestinations(RouteDTO route) {
         if (route.getDays() == null || route.getDays().isEmpty()) {
-            return List.of("FRA");
+            return List.of("PAR");
         }
         List<String> cities = route.getDays().stream()
                 .map(RouteDTO.DayPlan::getCityId)
@@ -127,16 +131,9 @@ public class AgentPlanService {
                 .distinct()
                 .toList();
         if (cities.isEmpty()) {
-            return List.of("FRA");
+            return List.of("PAR");
         }
-        return cities.stream()
-                .map(city -> switch (city) {
-                    case "PAR" -> "FRA";
-                    case "ZRH" -> "CHE";
-                    default -> city;
-                })
-                .distinct()
-                .toList();
+        return cities;
     }
 
     @Transactional(readOnly = true)

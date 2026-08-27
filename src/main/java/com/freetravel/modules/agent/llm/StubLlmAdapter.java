@@ -1,14 +1,15 @@
 package com.freetravel.modules.agent.llm;
 
 import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.service.DestinationPlanningSupport;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.resource.dto.ResourceDtos;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -17,14 +18,10 @@ import java.util.stream.Collectors;
  * 确定性 Stub LLM：与 M3 假 LLM 行为一致，便于无 API Key 时联调。
  */
 @Component
+@RequiredArgsConstructor
 public class StubLlmAdapter implements LlmPort {
 
-    private static final Map<String, String> COUNTRY_TO_CITY = Map.of(
-            "FRA", "PAR",
-            "CHE", "ZRH",
-            "ITA", "ROM",
-            "JPN", "TYO",
-            "THA", "BKK");
+    private final DestinationPlanningSupport destinationPlanningSupport;
 
     @Override
     public String promptVersion() {
@@ -34,7 +31,7 @@ public class StubLlmAdapter implements LlmPort {
     @Override
     public AgentDtos.PlanningBrief parseIntent(AgentDtos.PlanRequest request) {
         AgentDtos.PlanningBrief brief = new AgentDtos.PlanningBrief();
-        brief.setDestinations(request.getDestinations());
+        brief.setDestinations(destinationPlanningSupport.normalizeDestinations(request.getDestinations()));
         brief.setDays(request.getDays());
         brief.setBudget(request.getBudget() != null ? request.getBudget() : "MID");
         brief.setPassportCountry(request.getPassportCountry() != null ? request.getPassportCountry() : "CHN");
@@ -85,11 +82,10 @@ public class StubLlmAdapter implements LlmPort {
     private RouteDTO freshDraft(String taskId, AgentDtos.PlanningBrief brief, List<ResourceDtos.PoiBrief> pois) {
         RouteDTO route = baseRoute(taskId, brief);
         List<RouteDTO.DayPlan> days = new ArrayList<>();
-        List<String> dests = brief.getDestinations();
-        int dayCount = brief.getDays();
-        for (int d = 1; d <= dayCount; d++) {
-            String destCode = dests.get((d - 1) % dests.size());
-            String cityId = resolveCityId(destCode);
+        List<String> cityIds = destinationPlanningSupport.assignCitiesByDay(
+                brief.getDestinations(), brief.getDays());
+        for (int d = 1; d <= brief.getDays(); d++) {
+            String cityId = cityIds.get(d - 1);
             List<ResourceDtos.PoiBrief> dayPois = poisForCity(pois, cityId);
             days.add(buildDay(d, cityId, dayPois, Set.of()));
         }
@@ -116,7 +112,7 @@ public class StubLlmAdapter implements LlmPort {
             }
             String cityId = existingDay.getCityId() != null
                     ? existingDay.getCityId()
-                    : resolveCityId(brief.getDestinations().get(0));
+                    : destinationPlanningSupport.resolvePrimaryCityId(brief.getDestinations().get(0));
             List<ResourceDtos.PoiBrief> dayPois = poisForCity(pois, cityId);
             days.add(buildDay(existingDay.getDayIndex(), cityId, dayPois, locked, existingDay));
         }
@@ -211,10 +207,6 @@ public class StubLlmAdapter implements LlmPort {
             copy.setTransitToNext(t);
         }
         return copy;
-    }
-
-    private String resolveCityId(String destinationId) {
-        return COUNTRY_TO_CITY.getOrDefault(destinationId, destinationId);
     }
 
     private List<ResourceDtos.PoiBrief> poisForCity(List<ResourceDtos.PoiBrief> pois, String cityId) {

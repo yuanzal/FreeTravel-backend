@@ -56,7 +56,16 @@ public class OpenAiLlmAdapter implements LlmPort {
                 "userPrompt", request.getUserPrompt()));
         try {
             String content = chat(system, user);
-            return objectMapper.readValue(extractJson(content), AgentDtos.PlanningBrief.class);
+            AgentDtos.PlanningBrief brief = objectMapper.readValue(extractJson(content), AgentDtos.PlanningBrief.class);
+            brief.setDestinations(request.getDestinations());
+            brief.setDays(request.getDays());
+            if (request.getBudget() != null) {
+                brief.setBudget(request.getBudget());
+            }
+            if (request.getPassportCountry() != null) {
+                brief.setPassportCountry(request.getPassportCountry());
+            }
+            return brief;
         } catch (Exception e) {
             log.warn("LLM intent parse failed, fallback stub: {}", e.getMessage());
             return stubFallback.parseIntent(request);
@@ -82,8 +91,10 @@ public class OpenAiLlmAdapter implements LlmPort {
                 1) 每个 node 的 poiId 必须来自候选列表，禁止编造；
                 2) 每天 2–3 个节点，nodeId 全局唯一；
                 3) 同一天的 cityId 必须与当日所选 POI 的 cityId 一致；
-                4) 尽量避免同一 poiId 在多天重复；多日行程按城市分块（例如巴黎几天再换尼斯）；
-                5) 时间合理：startTime < endTime，同一天节点按时间排序、不重叠。
+                4) 尽量避免同一 poiId 在多天重复；多日行程按城市分块（例如巴黎几天再换苏黎世）；
+                5) 时间合理：startTime < endTime，同一天节点按时间排序、不重叠；
+                6) brief.destinations 中每个目的地都须出现在行程中，按天轮换不同 cityId；
+                7) 若有多个 destinations，各天 cityId 应覆盖至少 2 个不同城市（当 days>=2 时）。
                 只输出 JSON，无 markdown。
                 """;
         String user = writeJson(Map.of(

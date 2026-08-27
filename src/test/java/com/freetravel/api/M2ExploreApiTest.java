@@ -147,6 +147,16 @@ class M2ExploreApiTest {
         e.setTagsJson("[\"demo\"]");
         e.setHot(hot);
         e.setHotRank(rank);
+        e.setSearchText(cn + " " + en + " " + id);
+        if ("EUR".equals(id)) {
+            e.setLevel(com.freetravel.modules.geo.domain.DestinationLevel.CONTINENT);
+        } else if (parent != null && ("PAR".equals(id) || "ZRH".equals(id))) {
+            e.setLevel(com.freetravel.modules.geo.domain.DestinationLevel.CITY);
+        } else if (parent != null) {
+            e.setLevel(com.freetravel.modules.geo.domain.DestinationLevel.COUNTRY);
+        } else {
+            e.setLevel(com.freetravel.modules.geo.domain.DestinationLevel.COUNTRY);
+        }
         destinationRepository.save(e);
     }
 

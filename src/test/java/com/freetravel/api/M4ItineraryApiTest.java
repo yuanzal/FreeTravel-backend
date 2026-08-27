@@ -1,5 +1,6 @@
 package com.freetravel.api;
 
+import com.freetravel.modules.geo.domain.DestinationLevel;
 import com.freetravel.modules.geo.domain.DestinationEntity;
 import com.freetravel.modules.geo.repository.DestinationRepository;
 import com.freetravel.modules.itinerary.repository.TravelRouteRepository;
@@ -51,8 +52,8 @@ class M4ItineraryApiTest {
         poiRepository.deleteAll();
         destinationRepository.deleteAll();
 
-        destination("FRA", "法国", "France", "EUROPE", null, true, 1);
-        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", false, null);
+        destination("FRA", "法国", "France", "EUROPE", null, DestinationLevel.COUNTRY, true, 1);
+        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", DestinationLevel.CITY, false, null);
 
         poi("poi_louvre", "PAR", "卢浮宫", "Louvre Museum");
         poi("poi_eiffel", "PAR", "埃菲尔铁塔", "Eiffel Tower");
@@ -145,7 +146,7 @@ class M4ItineraryApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "destinations": ["FRA"],
+                                  "destinations": ["PAR"],
                                   "days": 2,
                                   "budget": "MID",
                                   "passportCountry": "CHN"
@@ -188,16 +189,18 @@ class M4ItineraryApiTest {
     }
 
     private void destination(String id, String cn, String en, String continent, String parent,
-                             boolean hot, Integer rank) {
+                             DestinationLevel level, boolean hot, Integer rank) {
         DestinationEntity e = new DestinationEntity();
         e.setId(id);
         e.setNameCn(cn);
         e.setNameEn(en);
         e.setContinent(continent);
         e.setParentId(parent);
+        e.setLevel(level);
         e.setTagsJson("[\"demo\"]");
         e.setHot(hot);
         e.setHotRank(rank);
+        e.setSearchText(cn + " " + en + " " + id);
         destinationRepository.save(e);
     }
 

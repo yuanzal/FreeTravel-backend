@@ -1,6 +1,7 @@
 package com.freetravel.api;
 
 import com.freetravel.modules.geo.domain.DestinationEntity;
+import com.freetravel.modules.geo.domain.DestinationLevel;
 import com.freetravel.modules.geo.repository.DestinationRepository;
 import com.freetravel.modules.resource.domain.PoiEntity;
 import com.freetravel.modules.resource.domain.VisaPolicyEntity;
@@ -46,11 +47,11 @@ class M3AgentApiTest {
         poiRepository.deleteAll();
         destinationRepository.deleteAll();
 
-        destination("EUR", "欧洲", "Europe", "EUROPE", null, false, null);
-        destination("FRA", "法国", "France", "EUROPE", "EUR", true, 1);
-        destination("CHE", "瑞士", "Switzerland", "EUROPE", "EUR", true, 2);
-        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", false, null);
-        destination("ZRH", "苏黎世", "Zurich", "EUROPE", "CHE", false, null);
+        destination("EUR", "欧洲", "Europe", "EUROPE", null, DestinationLevel.CONTINENT, false, null);
+        destination("FRA", "法国", "France", "EUROPE", "EUR", DestinationLevel.COUNTRY, true, 1);
+        destination("CHE", "瑞士", "Switzerland", "EUROPE", "EUR", DestinationLevel.COUNTRY, true, 2);
+        destination("PAR", "巴黎", "Paris", "EUROPE", "FRA", DestinationLevel.CITY, false, null);
+        destination("ZRH", "苏黎世", "Zurich", "EUROPE", "CHE", DestinationLevel.CITY, false, null);
 
         poi("poi_louvre", "PAR", "卢浮宫", "Louvre Museum");
         poi("poi_eiffel", "PAR", "埃菲尔铁塔", "Eiffel Tower");
@@ -71,7 +72,7 @@ class M3AgentApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "destinations": ["FRA"],
+                                  "destinations": ["PAR"],
                                   "days": 3,
                                   "budget": "MID",
                                   "passportCountry": "CHN",
@@ -90,7 +91,7 @@ class M3AgentApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "destinations": ["FRA"],
+                                  "destinations": ["PAR"],
                                   "days": 2,
                                   "budget": "MID",
                                   "passportCountry": "CHN"
@@ -135,7 +136,7 @@ class M3AgentApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "destinations": ["FRA", "CHE"],
+                                  "destinations": ["PAR", "ZRH"],
                                   "days": 4,
                                   "budget": "MID",
                                   "passportCountry": "CHN"
@@ -160,6 +161,33 @@ class M3AgentApiTest {
         }
 
         assertThat(status).isIn("SUCCESS", "DEGRADED");
+
+        String poll = mockMvc.perform(get("/api/v1/agent/plan/{taskId}", taskId))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String routeId = com.jayway.jsonpath.JsonPath.read(poll, "$.data.routeId");
+        assertThat(routeId).startsWith("rt_");
+
+        mockMvc.perform(get("/api/v1/itinerary/{routeId}", routeId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.days[*].cityId", hasItems("PAR", "ZRH")));
+    }
+
+    @Test
+    @Transactional
+    void planRejectsCountryDestination() throws Exception {
+        mockMvc.perform(post("/api/v1/agent/plan")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "destinations": ["FRA"],
+                                  "days": 3
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(40001));
     }
 
     @Test
@@ -181,16 +209,18 @@ class M3AgentApiTest {
     }
 
     private void destination(String id, String cn, String en, String continent, String parent,
-                             boolean hot, Integer rank) {
+                             DestinationLevel level, boolean hot, Integer rank) {
         DestinationEntity e = new DestinationEntity();
         e.setId(id);
         e.setNameCn(cn);
         e.setNameEn(en);
         e.setContinent(continent);
         e.setParentId(parent);
+        e.setLevel(level);
         e.setTagsJson("[\"demo\"]");
         e.setHot(hot);
         e.setHotRank(rank);
+        e.setSearchText(cn + " " + en + " " + id);
         destinationRepository.save(e);
     }
 

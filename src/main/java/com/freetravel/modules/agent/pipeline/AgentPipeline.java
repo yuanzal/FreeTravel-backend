@@ -9,9 +9,8 @@ import com.freetravel.modules.agent.tool.GeoSearchTool;
 import com.freetravel.modules.agent.tool.PoiSearchTool;
 import com.freetravel.modules.agent.tool.RouteMatrixTool;
 import com.freetravel.modules.agent.tool.VisaLookupTool;
+import com.freetravel.modules.agent.service.DestinationPlanningSupport;
 import com.freetravel.modules.agent.validation.RouteSchemaValidator;
-import com.freetravel.modules.geo.dto.DestinationDTO;
-import com.freetravel.modules.geo.port.GeoQueryPort;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.itinerary.port.ItineraryPort;
 import com.freetravel.modules.resource.dto.ResourceDtos;
@@ -38,13 +37,13 @@ public class AgentPipeline {
     private final AgentProperties agentProperties;
     private final LlmPort llmPort;
     private final GeoSearchTool geoSearchTool;
-    private final GeoQueryPort geoQueryPort;
     private final PoiSearchTool poiSearchTool;
     private final VisaLookupTool visaLookupTool;
     private final RouteMatrixTool routeMatrixTool;
     private final RouteSchemaValidator routeSchemaValidator;
     private final ItineraryPort itineraryPort;
     private final AgentTokenBudgetService tokenBudgetService;
+    private final DestinationPlanningSupport destinationPlanningSupport;
 
     private static final int TOKENS_INTENT = 400;
     private static final int TOKENS_DRAFT = 2500;
@@ -59,6 +58,14 @@ public class AgentPipeline {
         emit(listener, INTENT, START);
         tokenBudgetService.record(taskId, TOKENS_INTENT);
         AgentDtos.PlanningBrief brief = llmPort.parseIntent(request);
+        brief.setDestinations(destinationPlanningSupport.normalizeDestinations(request.getDestinations()));
+        brief.setDays(request.getDays());
+        if (request.getBudget() != null) {
+            brief.setBudget(request.getBudget());
+        }
+        if (request.getPassportCountry() != null) {
+            brief.setPassportCountry(request.getPassportCountry());
+        }
         listener.onTraceDetail(INTENT, brief);
         emit(listener, INTENT, DONE);
 
@@ -113,6 +120,7 @@ public class AgentPipeline {
                 listener.onPartial(draft);
                 routeSchemaValidator.validate(draft);
                 critic(draft, pois);
+                destinationPlanningSupport.assertMultiDestinationCoverage(draft, brief.getDestinations());
                 return draft;
             } catch (Exception ex) {
                 reasons.add(ex.getMessage());
@@ -135,9 +143,10 @@ public class AgentPipeline {
         List<ResourceDtos.PoiBrief> all = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String dest : brief.getDestinations()) {
-            visaLookupTool.visaLookup(brief.getPassportCountry(), dest);
+            String countryId = destinationPlanningSupport.resolveCountryId(dest);
+            visaLookupTool.visaLookup(brief.getPassportCountry(), countryId);
             geoSearchTool.geoSearch(dest);
-            for (String cityId : resolveCityIds(dest)) {
+            for (String cityId : destinationPlanningSupport.resolveResearchCityIds(dest)) {
                 List<ResourceDtos.PoiBrief> pois = poiSearchTool.poiSearch(cityId, brief.getThemes(), 20);
                 if (pois.isEmpty()) {
                     pois = poiSearchTool.poiSearch(cityId, null, 20);
@@ -150,26 +159,6 @@ public class AgentPipeline {
             }
         }
         return all;
-    }
-
-    /** 国家码展开为下属城市；已是城市则原样。兜底映射保证无子节点时仍有默认城。 */
-    private List<String> resolveCityIds(String destinationId) {
-        List<DestinationDTO> children = geoQueryPort.children(destinationId);
-        if (!children.isEmpty()) {
-            return children.stream().map(DestinationDTO::getDestinationId).toList();
-        }
-        return List.of(fallbackCityId(destinationId));
-    }
-
-    private String fallbackCityId(String destinationId) {
-        return switch (destinationId) {
-            case "FRA" -> "PAR";
-            case "CHE" -> "ZRH";
-            case "ITA" -> "ROM";
-            case "JPN" -> "TYO";
-            case "THA" -> "BKK";
-            default -> destinationId;
-        };
     }
 
     private void enrich(RouteDTO draft, List<ResourceDtos.PoiBrief> pois) {

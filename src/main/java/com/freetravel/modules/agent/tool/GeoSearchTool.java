@@ -15,6 +15,6 @@ public class GeoSearchTool {
 
     /** Tool: geo_search */
     public List<DestinationDTO> geoSearch(String keyword) {
-        return geoQuery.search(keyword);
+        return geoQuery.search(keyword, null, null);
     }
 }
