@@ -59,6 +59,30 @@ public class AgentController {
                 ClientIpResolver.resolve(httpRequest)));
     }
 
+    @Operation(summary = "AI 建议（不写库，M9-F4）")
+    @PostMapping("/suggest")
+    public Result<AgentDtos.SuggestResponse> suggest(
+            Authentication authentication,
+            HttpServletRequest httpRequest,
+            @Valid @RequestBody AgentDtos.SuggestRequest request) {
+        return Result.ok(agentPlanService.suggest(
+                currentUserId(authentication),
+                request,
+                ClientIpResolver.resolve(httpRequest)));
+    }
+
+    @Operation(summary = "AI 优化行程（轻量 SSE，M9-F5）")
+    @PostMapping("/optimize")
+    public Result<AgentDtos.AgentTaskDTO> optimize(
+            Authentication authentication,
+            HttpServletRequest httpRequest,
+            @Valid @RequestBody AgentDtos.OptimizeRequest request) {
+        return Result.ok(agentPlanService.optimize(
+                currentUserId(authentication),
+                request,
+                ClientIpResolver.resolve(httpRequest)));
+    }
+
     @Operation(summary = "Trace 查询")
     @GetMapping("/trace/{taskId}")
     public Result<AgentDtos.TraceView> trace(@PathVariable String taskId) {

@@ -11,6 +11,8 @@ public class ReplanContext {
     private RouteDTO existingRoute;
     private List<String> lockedNodeIds;
     private Integer replanDayIndex;
+    private boolean optimize;
+    private boolean skipResearch;
 
     public boolean isReplan() {
         return existingRoute != null;

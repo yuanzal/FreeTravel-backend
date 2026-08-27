@@ -1,6 +1,7 @@
 package com.freetravel.modules.agent.pipeline;
 
 import com.freetravel.config.AgentProperties;
+import com.freetravel.modules.agent.AgentPromptVersions;
 import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.agent.limit.AgentTokenBudgetService;
 import com.freetravel.modules.agent.llm.LlmPort;
@@ -54,6 +55,7 @@ public class AgentPipeline {
 
     public RouteDTO run(String taskId, AgentDtos.PlanRequest request, PipelineStepListener listener) {
         ReplanContext replanContext = buildReplanContext(request);
+        boolean skipResearch = Boolean.TRUE.equals(request.getSkipResearch()) || replanContext.isSkipResearch();
 
         emit(listener, INTENT, START);
         tokenBudgetService.record(taskId, TOKENS_INTENT);
@@ -70,11 +72,20 @@ public class AgentPipeline {
         emit(listener, INTENT, DONE);
 
         emit(listener, RESEARCH, START);
-        List<ResourceDtos.PoiBrief> pois = research(brief);
-        listener.onHint("已检索 " + pois.size() + " 个候选景点，AI 即将开始编排日程");
+        List<ResourceDtos.PoiBrief> pois;
+        if (skipResearch) {
+            pois = collectExistingPois(replanContext);
+            listener.onHint("复用已有景点，跳过调研");
+        } else {
+            pois = research(brief);
+            listener.onHint("已检索 " + pois.size() + " 个候选景点，AI 即将开始编排日程");
+        }
         emit(listener, RESEARCH, DONE);
 
         emit(listener, PLAN, START);
+        if (replanContext.isOptimize()) {
+            listener.onTraceDetail(PLAN, java.util.Map.of("promptVersion", AgentPromptVersions.OPTIMIZE_V1));
+        }
         RouteDTO draft = planWithCritic(taskId, brief, pois, replanContext, listener);
         emit(listener, PLAN, DONE);
 
@@ -101,6 +112,9 @@ public class AgentPipeline {
         ctx.setExistingRoute(existing);
         ctx.setLockedNodeIds(request.getLockedNodeIds());
         ctx.setReplanDayIndex(request.getReplanDayIndex());
+        boolean optimize = AgentPromptVersions.MODE_OPTIMIZE.equalsIgnoreCase(request.getMode());
+        ctx.setOptimize(optimize);
+        ctx.setSkipResearch(Boolean.TRUE.equals(request.getSkipResearch()) || optimize);
         return ctx;
     }
 
@@ -120,7 +134,9 @@ public class AgentPipeline {
                 listener.onPartial(draft);
                 routeSchemaValidator.validate(draft);
                 critic(draft, pois);
-                destinationPlanningSupport.assertMultiDestinationCoverage(draft, brief.getDestinations());
+                if (!replanContext.isOptimize()) {
+                    destinationPlanningSupport.assertMultiDestinationCoverage(draft, brief.getDestinations());
+                }
                 return draft;
             } catch (Exception ex) {
                 reasons.add(ex.getMessage());
@@ -159,6 +175,58 @@ public class AgentPipeline {
             }
         }
         return all;
+    }
+
+    private List<ResourceDtos.PoiBrief> collectExistingPois(ReplanContext ctx) {
+        List<ResourceDtos.PoiBrief> all = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (ctx.getExistingRoute() == null || ctx.getExistingRoute().getDays() == null) {
+            return all;
+        }
+        Integer targetDay = ctx.getReplanDayIndex();
+        Set<String> cityIds = new LinkedHashSet<>();
+        for (RouteDTO.DayPlan day : ctx.getExistingRoute().getDays()) {
+            if (targetDay != null && !targetDay.equals(day.getDayIndex())) {
+                continue;
+            }
+            if (day.getCityId() != null && !day.getCityId().isBlank()) {
+                cityIds.add(day.getCityId());
+            }
+            if (day.getNodes() == null) {
+                continue;
+            }
+            for (RouteDTO.Node node : day.getNodes()) {
+                if (node.getPoiId() == null || !seen.add(node.getPoiId())) {
+                    continue;
+                }
+                poiSearchTool.findById(node.getPoiId()).ifPresent(all::add);
+            }
+        }
+        boolean allLocked = allRelevantNodesLocked(ctx);
+        if (!allLocked) {
+            for (String cityId : cityIds) {
+                for (ResourceDtos.PoiBrief poi : poiSearchTool.poiSearch(cityId, null, 20)) {
+                    if (seen.add(poi.getPoiId())) {
+                        all.add(poi);
+                    }
+                }
+            }
+        }
+        return all;
+    }
+
+    private boolean allRelevantNodesLocked(ReplanContext ctx) {
+        if (ctx.getExistingRoute() == null || ctx.getLockedNodeIds() == null || ctx.getLockedNodeIds().isEmpty()) {
+            return false;
+        }
+        Set<String> locked = new LinkedHashSet<>(ctx.getLockedNodeIds());
+        List<String> ids = ctx.getExistingRoute().getDays().stream()
+                .filter(d -> ctx.getReplanDayIndex() == null || ctx.getReplanDayIndex().equals(d.getDayIndex()))
+                .flatMap(d -> d.getNodes() == null ? java.util.stream.Stream.<RouteDTO.Node>empty() : d.getNodes().stream())
+                .map(RouteDTO.Node::getNodeId)
+                .filter(id -> id != null && !id.isBlank())
+                .toList();
+        return !ids.isEmpty() && ids.stream().allMatch(locked::contains);
     }
 
     private void enrich(RouteDTO draft, List<ResourceDtos.PoiBrief> pois) {

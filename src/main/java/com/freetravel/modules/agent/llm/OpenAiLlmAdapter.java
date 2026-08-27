@@ -3,6 +3,7 @@ package com.freetravel.modules.agent.llm;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.freetravel.config.AgentProperties;
+import com.freetravel.modules.agent.AgentPromptVersions;
 import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.resource.dto.ResourceDtos;
@@ -82,7 +83,100 @@ public class OpenAiLlmAdapter implements LlmPort {
             return stubFallback.draftPlan(taskId, brief, pois, replanContext);
         }
         Set<String> allowedPoiIds = pois.stream().map(ResourceDtos.PoiBrief::getPoiId).collect(Collectors.toSet());
+        boolean optimize = replanContext != null && replanContext.isOptimize();
+        String system = optimize ? optimizeSystemPrompt() : planSystemPrompt();
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("brief", brief);
+        payload.put("candidatePois", pois.stream().limit(40).toList());
+        payload.put("replan", replanContext != null && replanContext.isReplan());
+        payload.put("optimize", optimize);
+        payload.put("lockedNodeIds", replanContext != null && replanContext.getLockedNodeIds() != null
+                ? replanContext.getLockedNodeIds() : List.of());
+        if (replanContext != null && replanContext.getReplanDayIndex() != null) {
+            payload.put("replanDayIndex", replanContext.getReplanDayIndex());
+        }
+        if (replanContext != null && replanContext.getExistingRoute() != null) {
+            payload.put("existingRoute", replanContext.getExistingRoute());
+        }
+        String user = writeJson(payload);
+        try {
+            String content = chat(system, user);
+            RouteDTO route = objectMapper.readValue(extractJson(content), RouteDTO.class);
+            route.setGeneratedBy("AGENT_PLAN_EXECUTE");
+            route.setAgentTaskId(taskId);
+            route.setPromptVersion(optimize ? AgentPromptVersions.OPTIMIZE_V1 : promptVersion());
+            if (route.getVersion() == null) {
+                route.setVersion(1);
+            }
+            filterUnknownPois(route, allowedPoiIds);
+            if (route.getDays() == null || route.getDays().isEmpty()) {
+                throw new IllegalStateException("LLM returned empty days");
+            }
+            return route;
+        } catch (Exception e) {
+            log.warn("LLM plan failed, fallback stub: {}", e.getMessage());
+            return stubFallback.draftPlan(taskId, brief, pois, replanContext);
+        }
+    }
+
+    @Override
+    public List<AgentDtos.SuggestionItem> suggest(
+            RouteDTO route,
+            Integer dayIndex,
+            String userPrompt,
+            List<ResourceDtos.PoiDetail> candidates) {
+        if (!hasApiKey()) {
+            return stubFallback.suggest(route, dayIndex, userPrompt, candidates);
+        }
         String system = """
+                你是旅行助手，只推荐候选列表中的景点。输出 JSON 数组，每项字段：
+                poiId, nameCn, nameEn, brief, dayIndex, startTime, endTime, reason, action。
+                规则：3–5 条；action 固定为 ADD；poiId 必须来自候选；reason 用中文一句话；不编造 POI。
+                只输出 JSON 数组，无 markdown。
+                """;
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("routeTitle", route.getTitle());
+        if (dayIndex != null) {
+            payload.put("dayIndex", dayIndex);
+        }
+        if (userPrompt != null) {
+            payload.put("userPrompt", userPrompt);
+        }
+        payload.put("existingDays", route.getDays());
+        payload.put("candidates", candidates.stream().limit(20).toList());
+        String user = writeJson(payload);
+        try {
+            String content = chat(system, user);
+            List<AgentDtos.SuggestionItem> items = objectMapper.readValue(
+                    extractJson(content),
+                    objectMapper.getTypeFactory().constructCollectionType(List.class, AgentDtos.SuggestionItem.class));
+            Set<String> allowed = candidates.stream()
+                    .map(ResourceDtos.PoiBrief::getPoiId)
+                    .collect(Collectors.toSet());
+            List<AgentDtos.SuggestionItem> filtered = items.stream()
+                    .filter(i -> i.getPoiId() != null && allowed.contains(i.getPoiId()))
+                    .peek(i -> {
+                        if (i.getAction() == null || i.getAction().isBlank()) {
+                            i.setAction("ADD");
+                        }
+                        if (i.getDayIndex() == null) {
+                            i.setDayIndex(dayIndex != null ? dayIndex : 1);
+                        }
+                    })
+                    .limit(5)
+                    .toList();
+            if (filtered.isEmpty()) {
+                return stubFallback.suggest(route, dayIndex, userPrompt, candidates);
+            }
+            return filtered;
+        } catch (Exception e) {
+            log.warn("LLM suggest failed, fallback stub: {}", e.getMessage());
+            return stubFallback.suggest(route, dayIndex, userPrompt, candidates);
+        }
+    }
+
+    private String planSystemPrompt() {
+        return """
                 你是行程规划器。根据 brief 与候选 POI 生成 RouteDTO JSON：
                 { "title": "...", "days": [ { "dayIndex": 1, "cityId": "PAR", "nodes": [
                   { "nodeId": "n_xxx", "poiId": "poi_xxx", "startTime": "09:00", "endTime": "12:00" }
@@ -97,28 +191,19 @@ public class OpenAiLlmAdapter implements LlmPort {
                 7) 若有多个 destinations，各天 cityId 应覆盖至少 2 个不同城市（当 days>=2 时）。
                 只输出 JSON，无 markdown。
                 """;
-        String user = writeJson(Map.of(
-                "brief", brief,
-                "candidatePois", pois.stream().limit(40).toList(),
-                "replan", replanContext != null && replanContext.isReplan()));
-        try {
-            String content = chat(system, user);
-            RouteDTO route = objectMapper.readValue(extractJson(content), RouteDTO.class);
-            route.setGeneratedBy("AGENT_PLAN_EXECUTE");
-            route.setAgentTaskId(taskId);
-            route.setPromptVersion(promptVersion());
-            if (route.getVersion() == null) {
-                route.setVersion(1);
-            }
-            filterUnknownPois(route, allowedPoiIds);
-            if (route.getDays() == null || route.getDays().isEmpty()) {
-                throw new IllegalStateException("LLM returned empty days");
-            }
-            return route;
-        } catch (Exception e) {
-            log.warn("LLM plan failed, fallback stub: {}", e.getMessage());
-            return stubFallback.draftPlan(taskId, brief, pois, replanContext);
-        }
+    }
+
+    private String optimizeSystemPrompt() {
+        return """
+                你是行程优化器。在现有行程上微调，输出完整 RouteDTO JSON（days/nodes 结构与输入一致）。
+                硬性规则：
+                1) lockedNodeIds 中的节点必须保留原 nodeId 与 poiId，只能改 startTime/endTime 或同天顺序；
+                2) 若全部节点都在 lockedNodeIds 中，禁止增删景点，只调时间/顺序；
+                3) 未锁定节点可替换为候选 POI，poiId 必须来自候选列表；
+                4) 若指定 replanDayIndex，其他天原样复制；
+                5) 时间合理且不重叠。
+                只输出 JSON，无 markdown。
+                """;
     }
 
     private void filterUnknownPois(RouteDTO route, Set<String> allowed) {

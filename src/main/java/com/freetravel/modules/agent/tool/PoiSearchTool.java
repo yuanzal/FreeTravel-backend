@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Optional;
 
 @Component
 @RequiredArgsConstructor
@@ -16,5 +17,9 @@ public class PoiSearchTool {
     /** Tool: poi_search */
     public List<ResourceDtos.PoiBrief> poiSearch(String cityId, List<String> themes, int limit) {
         return poiQuery.search(cityId, themes, limit);
+    }
+
+    public Optional<ResourceDtos.PoiDetail> findById(String poiId) {
+        return poiQuery.findById(poiId);
     }
 }

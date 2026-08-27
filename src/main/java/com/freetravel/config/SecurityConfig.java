@@ -31,8 +31,11 @@ public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
 
-    @Value("${freetravel.cors.allowed-origins:http://localhost:5173}")
+    @Value("${freetravel.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}")
     private String allowedOrigins;
+
+    @Value("${freetravel.cors.allowed-origin-patterns:}")
+    private String allowedOriginPatterns;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -49,6 +52,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/agent/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/itinerary/*").permitAll()
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/itinerary/*/nodes").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/itinerary/*/nodes").permitAll()
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/itinerary/*/nodes/*").permitAll()
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/itinerary/*/nodes/order").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
@@ -63,7 +69,15 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(Arrays.asList(allowedOrigins.split(",")));
+        if (allowedOriginPatterns != null && !allowedOriginPatterns.isBlank()) {
+            config.setAllowedOriginPatterns(
+                    Arrays.stream(allowedOriginPatterns.split(","))
+                            .map(String::trim)
+                            .filter(s -> !s.isEmpty())
+                            .toList());
+        } else {
+            config.setAllowedOrigins(Arrays.asList(allowedOrigins.split(",")));
+        }
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
         config.setAllowCredentials(true);

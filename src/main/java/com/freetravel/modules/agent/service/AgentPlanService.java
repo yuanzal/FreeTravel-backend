@@ -4,18 +4,22 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.freetravel.common.error.BusinessException;
 import com.freetravel.common.error.AgentTaskErrors;
 import com.freetravel.common.error.ErrorCode;
+import com.freetravel.modules.agent.AgentPromptVersions;
 import com.freetravel.modules.agent.domain.AgentTaskEntity;
 import com.freetravel.modules.agent.domain.AgentTaskStatus;
 import com.freetravel.modules.agent.domain.AgentTraceEventEntity;
 import com.freetravel.modules.agent.dto.AgentDtos;
+import com.freetravel.modules.agent.llm.LlmPort;
 import com.freetravel.modules.agent.limit.AgentRateLimitService;
 import com.freetravel.modules.agent.limit.AgentTokenBudgetService;
 import com.freetravel.modules.agent.pipeline.AgentPipeline;
 import com.freetravel.modules.agent.pipeline.PipelineStepListener;
 import com.freetravel.modules.agent.repository.AgentTaskRepository;
 import com.freetravel.modules.agent.repository.AgentTraceEventRepository;
+import com.freetravel.modules.agent.tool.PoiSearchTool;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
 import com.freetravel.modules.itinerary.port.ItineraryPort;
+import com.freetravel.modules.resource.dto.ResourceDtos;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -43,6 +47,8 @@ public class AgentPlanService {
     private final PlanRequestEnricher planRequestEnricher;
     private final AgentTokenBudgetService tokenBudgetService;
     private final PlanDestinationValidator planDestinationValidator;
+    private final LlmPort llmPort;
+    private final PoiSearchTool poiSearchTool;
 
     private final Map<String, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
 
@@ -56,7 +62,9 @@ public class AgentPlanService {
             AgentRateLimitService rateLimitService,
             PlanRequestEnricher planRequestEnricher,
             AgentTokenBudgetService tokenBudgetService,
-            PlanDestinationValidator planDestinationValidator) {
+            PlanDestinationValidator planDestinationValidator,
+            LlmPort llmPort,
+            PoiSearchTool poiSearchTool) {
         this.taskRepository = taskRepository;
         this.traceRepository = traceRepository;
         this.agentPipeline = agentPipeline;
@@ -67,11 +75,17 @@ public class AgentPlanService {
         this.planRequestEnricher = planRequestEnricher;
         this.tokenBudgetService = tokenBudgetService;
         this.planDestinationValidator = planDestinationValidator;
+        this.llmPort = llmPort;
+        this.poiSearchTool = poiSearchTool;
     }
 
     @Transactional
     public AgentDtos.AgentTaskDTO createPlan(Long userId, AgentDtos.PlanRequest request, String clientIp) {
         rateLimitService.checkPlanAllowed(userId, clientIp);
+        return enqueuePlan(userId, request);
+    }
+
+    private AgentDtos.AgentTaskDTO enqueuePlan(Long userId, AgentDtos.PlanRequest request) {
         request = planRequestEnricher.enrich(userId, request);
         planDestinationValidator.validate(request.getDestinations());
         AgentTaskEntity task = new AgentTaskEntity();
@@ -118,7 +132,94 @@ public class AgentPlanService {
         planRequest.setLockedNodeIds(request.getLockedNodeIds());
         planRequest.setReplanDayIndex(request.getReplanDayIndex());
         planRequest.setSourceVersion(request.getVersion() != null ? request.getVersion() : source.getVersion());
-        return createPlan(userId, planRequest, clientIp);
+        return enqueuePlan(userId, planRequest);
+    }
+
+    @Transactional
+    public AgentDtos.SuggestResponse suggest(Long userId, AgentDtos.SuggestRequest request, String clientIp) {
+        rateLimitService.checkPlanAllowed(userId, clientIp);
+        RouteDTO route = itineraryPort.findById(request.getRouteId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "行程不存在"));
+        List<ResourceDtos.PoiDetail> candidates = collectSuggestCandidates(route, request.getDayIndex());
+        List<AgentDtos.SuggestionItem> suggestions = llmPort.suggest(
+                route, request.getDayIndex(), request.getUserPrompt(), candidates);
+        if (suggestions.size() > 5) {
+            suggestions = suggestions.subList(0, 5);
+        }
+
+        AgentTaskEntity task = new AgentTaskEntity();
+        task.setId("tsk_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        task.setStatus(AgentTaskStatus.SUCCESS);
+        task.setConversationId("c_suggest");
+        task.setUserId(userId);
+        task.setRouteId(route.getRouteId());
+        try {
+            task.setRequestJson(objectMapper.writeValueAsString(request));
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "请求体无效");
+        }
+        taskRepository.save(task);
+        appendTrace(task.getId(), "suggest", "detail", writeJson(Map.of(
+                "promptVersion", AgentPromptVersions.SUGGEST_V1,
+                "count", suggestions.size())));
+
+        AgentDtos.SuggestResponse response = new AgentDtos.SuggestResponse();
+        response.setPromptVersion(AgentPromptVersions.SUGGEST_V1);
+        response.setTaskId(task.getId());
+        response.setSuggestions(suggestions);
+        return response;
+    }
+
+    @Transactional
+    public AgentDtos.AgentTaskDTO optimize(Long userId, AgentDtos.OptimizeRequest request, String clientIp) {
+        rateLimitService.checkReplanAllowed(userId, clientIp);
+        RouteDTO source = itineraryPort.findById(request.getRouteId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "行程不存在"));
+        if (request.getVersion() != null && !request.getVersion().equals(source.getVersion())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "行程版本冲突，请刷新后重试");
+        }
+        AgentDtos.PlanRequest planRequest = new AgentDtos.PlanRequest();
+        planRequest.setDestinations(deriveDestinations(source));
+        planRequest.setDays(source.getDays() != null ? source.getDays().size() : 1);
+        planRequest.setUserPrompt(request.getUserPrompt());
+        planRequest.setPassportCountry("CHN");
+        planRequest.setSourceRouteId(request.getRouteId());
+        planRequest.setLockedNodeIds(request.getLockedNodeIds());
+        planRequest.setReplanDayIndex(request.getDayIndex());
+        planRequest.setSourceVersion(request.getVersion() != null ? request.getVersion() : source.getVersion());
+        planRequest.setMode(AgentPromptVersions.MODE_OPTIMIZE);
+        planRequest.setSkipResearch(true);
+        return enqueuePlan(userId, planRequest);
+    }
+
+    private List<ResourceDtos.PoiDetail> collectSuggestCandidates(RouteDTO route, Integer dayIndex) {
+        Set<String> used = new LinkedHashSet<>();
+        Set<String> cityIds = new LinkedHashSet<>();
+        if (route.getDays() != null) {
+            for (RouteDTO.DayPlan day : route.getDays()) {
+                if (day.getNodes() != null) {
+                    for (RouteDTO.Node node : day.getNodes()) {
+                        if (node.getPoiId() != null) {
+                            used.add(node.getPoiId());
+                        }
+                    }
+                }
+                boolean relevant = dayIndex == null || dayIndex.equals(day.getDayIndex());
+                if (relevant && day.getCityId() != null && !day.getCityId().isBlank()) {
+                    cityIds.add(day.getCityId());
+                }
+            }
+        }
+        List<ResourceDtos.PoiDetail> candidates = new ArrayList<>();
+        for (String cityId : cityIds) {
+            for (ResourceDtos.PoiBrief brief : poiSearchTool.poiSearch(cityId, null, 20)) {
+                if (used.contains(brief.getPoiId())) {
+                    continue;
+                }
+                poiSearchTool.findById(brief.getPoiId()).ifPresent(candidates::add);
+            }
+        }
+        return candidates;
     }
 
     private List<String> deriveDestinations(RouteDTO route) {
@@ -221,6 +322,9 @@ public class AgentPlanService {
             };
 
             RouteDTO route = agentPipeline.run(taskId, request, listener);
+            if (AgentPromptVersions.MODE_OPTIMIZE.equalsIgnoreCase(request.getMode())) {
+                route.setPromptVersion(AgentPromptVersions.OPTIMIZE_V1);
+            }
             if (request.getSourceRouteId() != null && !request.getSourceRouteId().isBlank()) {
                 int expectedVersion = request.getSourceVersion() != null
                         ? request.getSourceVersion()

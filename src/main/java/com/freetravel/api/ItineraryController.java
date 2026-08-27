@@ -59,6 +59,56 @@ public class ItineraryController {
         return Result.ok(itineraryPort.patchNodes(currentUserId(authentication), id, request));
     }
 
+    @Operation(summary = "新增节点（M9-F1）")
+    @PostMapping("/{id}/nodes")
+    public Result<RouteDTO> addNode(
+            Authentication authentication,
+            @PathVariable String id,
+            @Valid @RequestBody ItineraryDtos.AddNodeRequest request) {
+        return Result.ok(itineraryPort.addNode(currentUserId(authentication), id, request));
+    }
+
+    @Operation(summary = "删除节点（M9-F2）")
+    @DeleteMapping("/{id}/nodes/{nodeId}")
+    public Result<RouteDTO> deleteNode(
+            Authentication authentication,
+            @PathVariable String id,
+            @PathVariable String nodeId,
+            @RequestParam Integer version) {
+        return Result.ok(itineraryPort.deleteNode(currentUserId(authentication), id, nodeId, version));
+    }
+
+    @Operation(summary = "节点排序 / 跨天移动（M9-F3）")
+    @PutMapping("/{id}/nodes/order")
+    public Result<RouteDTO> reorderNodes(
+            Authentication authentication,
+            @PathVariable String id,
+            @Valid @RequestBody ItineraryDtos.ReorderNodesRequest request) {
+        return Result.ok(itineraryPort.reorderNodes(currentUserId(authentication), id, request));
+    }
+
+    @Operation(summary = "删除行程")
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(Authentication authentication, @PathVariable String id) {
+        itineraryPort.delete(currentUserId(authentication), id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "重命名行程")
+    @PatchMapping("/{id}")
+    public Result<RouteDTO> rename(
+            Authentication authentication,
+            @PathVariable String id,
+            @Valid @RequestBody ItineraryDtos.UpdateTitleRequest request) {
+        return Result.ok(itineraryPort.updateTitle(currentUserId(authentication), id, request.getTitle()));
+    }
+
+    @Operation(summary = "复制为新行程")
+    @PostMapping("/{id}/duplicate")
+    public Result<RouteDTO> duplicate(Authentication authentication, @PathVariable String id) {
+        return Result.ok(itineraryPort.duplicate(currentUserId(authentication), id));
+    }
+
     private Long currentUserId(Authentication authentication) {
         if (authentication == null || !(authentication.getPrincipal() instanceof Long id)) {
             return null;

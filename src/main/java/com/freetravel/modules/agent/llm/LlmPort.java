@@ -17,4 +17,11 @@ public interface LlmPort {
             AgentDtos.PlanningBrief brief,
             List<ResourceDtos.PoiBrief> pois,
             ReplanContext replanContext);
+
+    /** M9-F4：基于已有行程 + 候选 POI 给出 3–5 条建议，不写库 */
+    List<AgentDtos.SuggestionItem> suggest(
+            RouteDTO route,
+            Integer dayIndex,
+            String userPrompt,
+            List<ResourceDtos.PoiDetail> candidates);
 }

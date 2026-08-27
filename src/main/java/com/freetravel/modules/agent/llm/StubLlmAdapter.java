@@ -1,5 +1,6 @@
 package com.freetravel.modules.agent.llm;
 
+import com.freetravel.modules.agent.AgentPromptVersions;
 import com.freetravel.modules.agent.dto.AgentDtos;
 import com.freetravel.modules.agent.service.DestinationPlanningSupport;
 import com.freetravel.modules.itinerary.dto.RouteDTO;
@@ -73,10 +74,87 @@ public class StubLlmAdapter implements LlmPort {
             AgentDtos.PlanningBrief brief,
             List<ResourceDtos.PoiBrief> pois,
             ReplanContext replanContext) {
+        if (replanContext != null && replanContext.isOptimize()) {
+            return optimizeDraft(taskId, brief, pois, replanContext);
+        }
         if (replanContext != null && replanContext.isReplan()) {
             return replanDraft(taskId, brief, pois, replanContext);
         }
         return freshDraft(taskId, brief, pois);
+    }
+
+    @Override
+    public List<AgentDtos.SuggestionItem> suggest(
+            RouteDTO route,
+            Integer dayIndex,
+            String userPrompt,
+            List<ResourceDtos.PoiDetail> candidates) {
+        int targetDay = dayIndex != null
+                ? dayIndex
+                : (route.getDays() != null && !route.getDays().isEmpty()
+                ? route.getDays().get(0).getDayIndex()
+                : 1);
+        String nextStart = nextStartForDay(route, targetDay);
+        List<AgentDtos.SuggestionItem> items = new ArrayList<>();
+        int limit = Math.min(5, candidates.size());
+        for (int i = 0; i < limit; i++) {
+            ResourceDtos.PoiDetail poi = candidates.get(i);
+            AgentDtos.SuggestionItem item = new AgentDtos.SuggestionItem();
+            item.setPoiId(poi.getPoiId());
+            item.setNameCn(poi.getNameCn());
+            item.setNameEn(poi.getNameEn());
+            item.setBrief(poi.getBrief());
+            item.setDayIndex(targetDay);
+            item.setStartTime(nextStart);
+            item.setEndTime(shiftTime(nextStart, 2));
+            item.setAction("ADD");
+            item.setReason(buildSuggestReason(userPrompt, poi));
+            items.add(item);
+            nextStart = shiftTime(nextStart, 3);
+        }
+        return items;
+    }
+
+    private String buildSuggestReason(String userPrompt, ResourceDtos.PoiDetail poi) {
+        if (userPrompt != null && !userPrompt.isBlank()) {
+            return "符合你的补充需求，可加入行程：" + (poi.getNameCn() != null ? poi.getNameCn() : poi.getPoiId());
+        }
+        if (poi.getBrief() != null && !poi.getBrief().isBlank()) {
+            return poi.getBrief();
+        }
+        return "当天尚未安排的候选景点";
+    }
+
+    private String nextStartForDay(RouteDTO route, int dayIndex) {
+        if (route.getDays() == null) {
+            return "14:00";
+        }
+        return route.getDays().stream()
+                .filter(d -> d.getDayIndex() != null && d.getDayIndex() == dayIndex)
+                .findFirst()
+                .map(d -> {
+                    if (d.getNodes() == null || d.getNodes().isEmpty()) {
+                        return "09:00";
+                    }
+                    String lastEnd = d.getNodes().get(d.getNodes().size() - 1).getEndTime();
+                    return lastEnd != null ? shiftTime(lastEnd, 1) : "14:00";
+                })
+                .orElse("09:00");
+    }
+
+    private String shiftTime(String hhmm, int hours) {
+        if (hhmm == null || !hhmm.contains(":")) {
+            return String.format("%02d:00", Math.min(9 + hours, 20));
+        }
+        try {
+            String[] parts = hhmm.split(":");
+            int h = Integer.parseInt(parts[0].trim()) + hours;
+            int m = Integer.parseInt(parts[1].trim());
+            h = Math.min(Math.max(h, 8), 21);
+            return String.format("%02d:%02d", h, m);
+        } catch (NumberFormatException ex) {
+            return "14:00";
+        }
     }
 
     private RouteDTO freshDraft(String taskId, AgentDtos.PlanningBrief brief, List<ResourceDtos.PoiBrief> pois) {
@@ -121,6 +199,68 @@ public class StubLlmAdapter implements LlmPort {
         result.setTitle(route.getTitle());
         result.setDays(days);
         return result;
+    }
+
+    private RouteDTO optimizeDraft(
+            String taskId,
+            AgentDtos.PlanningBrief brief,
+            List<ResourceDtos.PoiBrief> pois,
+            ReplanContext ctx) {
+        RouteDTO existing = ctx.getExistingRoute();
+        Set<String> locked = ctx.getLockedNodeIds() != null
+                ? new LinkedHashSet<>(ctx.getLockedNodeIds())
+                : Set.of();
+        Integer targetDay = ctx.getReplanDayIndex();
+        boolean allLocked = allRelevantNodesLocked(existing, targetDay, locked);
+
+        List<RouteDTO.DayPlan> days = new ArrayList<>();
+        for (RouteDTO.DayPlan existingDay : existing.getDays()) {
+            if (targetDay != null && !targetDay.equals(existingDay.getDayIndex())) {
+                days.add(copyDay(existingDay));
+                continue;
+            }
+            if (allLocked) {
+                days.add(retimedDay(existingDay));
+                continue;
+            }
+            String cityId = existingDay.getCityId() != null
+                    ? existingDay.getCityId()
+                    : destinationPlanningSupport.resolvePrimaryCityId(brief.getDestinations().get(0));
+            List<ResourceDtos.PoiBrief> dayPois = poisForCity(pois, cityId);
+            days.add(buildDay(existingDay.getDayIndex(), cityId, dayPois, locked, existingDay));
+        }
+        RouteDTO result = baseRoute(taskId, brief);
+        result.setRouteId(existing.getRouteId());
+        result.setTitle(existing.getTitle());
+        result.setPromptVersion(AgentPromptVersions.OPTIMIZE_V1);
+        result.setDays(days);
+        return result;
+    }
+
+    private boolean allRelevantNodesLocked(RouteDTO route, Integer targetDay, Set<String> locked) {
+        if (route.getDays() == null || locked.isEmpty()) {
+            return false;
+        }
+        List<String> ids = route.getDays().stream()
+                .filter(d -> targetDay == null || targetDay.equals(d.getDayIndex()))
+                .flatMap(d -> d.getNodes() == null ? java.util.stream.Stream.<RouteDTO.Node>empty() : d.getNodes().stream())
+                .map(RouteDTO.Node::getNodeId)
+                .filter(id -> id != null && !id.isBlank())
+                .toList();
+        return !ids.isEmpty() && ids.stream().allMatch(locked::contains);
+    }
+
+    private RouteDTO.DayPlan retimedDay(RouteDTO.DayPlan existingDay) {
+        RouteDTO.DayPlan day = copyDay(existingDay);
+        if (day.getNodes() == null) {
+            return day;
+        }
+        for (int i = 0; i < day.getNodes().size(); i++) {
+            RouteDTO.Node node = day.getNodes().get(i);
+            node.setStartTime(String.format("%02d:00", 9 + i * 3));
+            node.setEndTime(String.format("%02d:00", 11 + i * 3));
+        }
+        return day;
     }
 
     private RouteDTO baseRoute(String taskId, AgentDtos.PlanningBrief brief) {
