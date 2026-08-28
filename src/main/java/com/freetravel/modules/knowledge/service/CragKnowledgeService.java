@@ -1,6 +1,8 @@
 package com.freetravel.modules.knowledge.service;
 
 import com.freetravel.config.KnowledgeProperties;
+import com.freetravel.modules.geo.dto.DestinationDTO;
+import com.freetravel.modules.geo.port.GeoQueryPort;
 import com.freetravel.modules.knowledge.dto.KnowledgeDtos.AskResponse;
 import com.freetravel.modules.knowledge.dto.KnowledgeDtos.ChunkHit;
 import com.freetravel.modules.knowledge.dto.KnowledgeDtos.Citation;
@@ -36,6 +38,7 @@ public class CragKnowledgeService {
     private final WebSearchPort webSearchPort;
     private final KnowledgeChatPort knowledgeChatPort;
     private final KnowledgeProperties properties;
+    private final GeoQueryPort geoQueryPort;
 
     public AskResponse ask(String destinationId, String question) {
         String dest = destinationId.trim().toUpperCase(Locale.ROOT);
@@ -51,7 +54,9 @@ public class CragKnowledgeService {
 
         if (needsWebCorrection(vectorHits, crag)) {
             webCorrected = true;
-            String webQuery = dest + " 旅行 " + q;
+            String place = resolvePlaceLabel(dest);
+            String webQuery = buildWebQuery(place, q);
+            log.info("CRAG web query dest={} place={} q={}", dest, place, webQuery);
             List<WebSearchResult> web = webSearchPort.search(webQuery, properties.getWebSearch().getMaxResults());
             for (WebSearchResult w : web) {
                 String text = join(" ", w.getTitle(), w.getSnippet());
@@ -73,12 +78,12 @@ public class CragKnowledgeService {
                 回答简洁分点，必要时提到「仅供参考，以官方为准」。
                 """;
         String user = """
-                目的地 ID：%s
+                目的地：%s（ID：%s）
                 用户问题：%s
 
                 参考资料：
                 %s
-                """.formatted(dest, q, context);
+                """.formatted(resolvePlaceLabel(dest), dest, q, context);
         String answer = knowledgeChatPort.answerWithContext(system, user);
         List<Citation> citations = buildCitations(reranked);
 
@@ -89,6 +94,39 @@ public class CragKnowledgeService {
                 .webCorrected(webCorrected)
                 .model(knowledgeChatPort.providerName())
                 .build();
+    }
+
+    /**
+     * 搜索引擎不认内部 ID（如 CHN-XJ），必须用中文/英文地名。
+     */
+    private String resolvePlaceLabel(String destId) {
+        return geoQueryPort.findById(destId)
+                .map(this::formatPlace)
+                .filter(s -> !s.isBlank())
+                .orElse(destId);
+    }
+
+    private String formatPlace(DestinationDTO d) {
+        String cn = d.getNameCn() == null ? "" : d.getNameCn().trim();
+        String en = d.getNameEn() == null ? "" : d.getNameEn().trim();
+        if (!cn.isBlank() && !en.isBlank() && !cn.equalsIgnoreCase(en)) {
+            return cn + " " + en;
+        }
+        if (!cn.isBlank()) {
+            return cn;
+        }
+        return en;
+    }
+
+    private static String buildWebQuery(String place, String question) {
+        String q = question == null ? "" : question.trim();
+        if (place == null || place.isBlank()) {
+            return q;
+        }
+        if (!q.isBlank() && (q.contains(place) || place.contains(q))) {
+            return place + " 旅游攻略";
+        }
+        return place + " 旅游攻略 " + q;
     }
 
     private boolean needsWebCorrection(List<ChunkHit> hits, KnowledgeProperties.Crag crag) {

@@ -89,7 +89,8 @@ class M2ExploreApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.destinationId").value("FRA"))
                 .andExpect(jsonPath("$.data.nameCn").value("法国"))
-                .andExpect(jsonPath("$.data.parentId").value("EUR"));
+                .andExpect(jsonPath("$.data.parentId").value("EUR"))
+                .andExpect(jsonPath("$.data.coverImageUrl").value("https://flagcdn.com/w640/fr.png"));
     }
 
     @Test

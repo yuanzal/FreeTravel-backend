@@ -36,6 +36,9 @@ public class HttpCrossEncoderRerankAdapter implements RerankPort {
             return List.of();
         }
         KnowledgeProperties.Rerank cfg = properties.getRerank();
+        if (!cfg.isEnabled()) {
+            return keywordFallback.rerank(query, candidates, topN);
+        }
         try {
             List<String> docs = candidates.stream().map(RerankCandidate::getText).toList();
             RestClient client = RestClient.builder().baseUrl(cfg.getBaseUrl()).build();

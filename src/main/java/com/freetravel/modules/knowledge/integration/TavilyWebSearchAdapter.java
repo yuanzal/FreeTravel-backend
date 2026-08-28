@@ -55,6 +55,8 @@ public class TavilyWebSearchAdapter implements WebSearchPort {
             payload.put("max_results", cap);
             payload.put("search_depth", "basic");
             payload.put("include_answer", false);
+            payload.put("auto_parameters", false);
+            log.info("Tavily search query={}", query);
             String raw = client.post()
                     .uri("/search")
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)

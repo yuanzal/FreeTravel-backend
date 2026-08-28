@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.freetravel.common.api.PageResult;
 import com.freetravel.common.error.BusinessException;
 import com.freetravel.common.error.ErrorCode;
+import com.freetravel.modules.geo.FlagpediaUrls;
 import com.freetravel.modules.geo.domain.DataSource;
 import com.freetravel.modules.geo.domain.DestinationEntity;
 import com.freetravel.modules.geo.domain.DestinationLevel;
@@ -414,12 +415,26 @@ public class GeoQueryService implements GeoQueryPort {
         dto.setNameNative(e.getNameNative());
         dto.setContinent(e.getContinent());
         dto.setParentId(e.getParentId());
-        dto.setCoverImageUrl(e.getCoverImageUrl());
+        dto.setCoverImageUrl(resolveCoverImageUrl(e));
         dto.setTags(parseTags(e.getTagsJson()));
         dto.setLevel(e.getLevel() != null ? e.getLevel().name() : null);
         dto.setIsoCode(e.getIsoCode());
         dto.setPopulationTier(e.getPopulationTier() != null ? e.getPopulationTier().name() : null);
         dto.setParentPath(buildParentPath(e));
+    }
+
+    private String resolveCoverImageUrl(DestinationEntity e) {
+        if (e.getLevel() == DestinationLevel.COUNTRY) {
+            String iso2 = resolveCountryIso2(e.getId());
+            if (iso2 == null || iso2.isBlank()) {
+                iso2 = FlagpediaUrls.toIso2(e.getIsoCode() != null ? e.getIsoCode() : e.getId());
+            }
+            String flag = FlagpediaUrls.pngUrl(iso2);
+            if (flag != null) {
+                return flag;
+            }
+        }
+        return e.getCoverImageUrl();
     }
 
     private List<DestinationDTO.ParentPathItem> buildParentPath(DestinationEntity e) {

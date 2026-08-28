@@ -41,6 +41,8 @@ public class KnowledgeProperties {
 
     @Data
     public static class Rerank {
+        /** false = 不连 HTTP，直接 keyword 降级（本机未起 8082 时） */
+        private boolean enabled = true;
         private String baseUrl = "http://127.0.0.1:8082";
         private String path = "/rerank";
         private String model = "bge-reranker-v2-m3";

@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 无外部服务时的确定性 embedding（测试用）。维度与 {@link KnowledgeProperties.Milvus#denseDim} 对齐。
+ * 无外部服务时的确定性 embedding（测试用）。维度与 {@link KnowledgeProperties.Milvus #denseDim} 对齐。
  */
 @Slf4j
 @Component
