@@ -57,6 +57,53 @@ freetravel:
   cors:
     allowed-origins: http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000
     allowed-origin-patterns: http://localhost:*,http://127.0.0.1:*
+  flight:
+    mock: true
+    base-url: ${FREETRAVEL_FLIGHT_BASE_URL:}
+    timeout-ms: 8000
+    deals-cache-ttl-seconds: 60
+    hot-limit: 12
+  knowledge:
+    mock: true
+    milvus:
+      host: ${MILVUS_HOST:127.0.0.1}
+      port: ${MILVUS_PORT:19530}
+      collection: guide_chunks
+      dense-dim: 1024
+      hybrid: true
+    embedding:
+      provider: bge
+      base-url: ${BGE_EMBEDDING_URL:http://127.0.0.1:8081/v1}
+      model: bge-m3
+      api-key: ${BGE_API_KEY:}
+      ollama-base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
+      ollama-model: bge-m3
+    rerank:
+      base-url: ${BGE_RERANK_URL:http://127.0.0.1:8082}
+      path: /rerank
+      model: bge-reranker-v2-m3
+      api-key: ${BGE_API_KEY:}
+    web-search:
+      enabled: true
+      provider: tavily
+      base-url: https://api.tavily.com
+      api-key: ${TAVILY_API_KEY:}
+      max-results: 5
+    crag:
+      relevance-threshold: 0.42
+      min-chunks: 1
+      web-fallback: true
+      retrieve-top-k: 12
+      rerank-top-k: 5
+    chat:
+      provider: openai
+      ollama-base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
+      ollama-model: qwen2.5:7b
+    rabbit:
+      enabled: false
+      ingest-queue: freetravel.guide.ingest
+      ingest-exchange: freetravel.guide
+      ingest-routing-key: ingest
 
 logging:
   level:

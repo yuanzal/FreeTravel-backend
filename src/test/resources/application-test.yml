@@ -16,6 +16,7 @@ spring:
     exclude:
       - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
       - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
 
 freetravel:
   jwt:
@@ -29,3 +30,12 @@ freetravel:
     plan-max-per-window: 50
     replan-max-per-window: 50
     window-minutes: 60
+  flight:
+    mock: true
+    deals-cache-ttl-seconds: 0
+  knowledge:
+    mock: true
+    web-search:
+      enabled: false
+    crag:
+      web-fallback: false
